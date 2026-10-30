@@ -13,17 +13,18 @@ Examples::
     # No model required: DummyASR + DummyAgent, 3 samples.
     python infer.py --dry-run
 
-    # Real models from configs/default.yaml.
-    python infer.py --split public_test
+    # Real ZipFormer + Qwen models from configs/experiment_real.yaml.
+    python infer.py --config configs/experiment_real.yaml --limit 3
 
-    # Quick smoke test with the real plug-ins on 5 samples.
-    python infer.py --limit 5 --output /tmp/submission.jsonl
+    # Full public test split.
+    python infer.py --config configs/experiment_real.yaml
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -41,6 +42,10 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.config import AppConfig, load_config  # noqa: E402
 from src.factory import build_pipeline  # noqa: E402
 from src.utils.io import read_json, read_jsonl, resolve_path, write_jsonl  # noqa: E402
+from src.utils.paths import (  # noqa: E402
+    CHECKPOINTS_DIR,
+    configure_hf_environment,
+)
 
 __all__ = ["main", "parse_args"]
 
@@ -87,6 +92,29 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Directory containing <split>/ (default: runtime.dataset_root from the config)",
     )
     parser.add_argument(
+        "--hf-home",
+        type=Path,
+        default=None,
+        help="Hugging Face cache root (default: runtime.hf_home, i.e. tanlm/.cache/huggingface)",
+    )
+    parser.add_argument(
+        "--local-files-only",
+        action="store_true",
+        help="Never download from the Hub; fail if a local checkpoint is incomplete",
+    )
+    parser.add_argument(
+        "--max-turns",
+        type=int,
+        default=None,
+        help="Override llm.max_turns (useful for a quick smoke test)",
+    )
+    parser.add_argument(
+        "--max-new-tokens",
+        type=int,
+        default=None,
+        help="Override llm.max_new_tokens (useful for a quick smoke test)",
+    )
+    parser.add_argument(
         "--fail-fast",
         action="store_true",
         help="Stop on the first per-sample exception instead of writing a fallback line",
@@ -131,6 +159,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     config = load_config(_resolve_config_path(args.config))
 
+    if args.hf_home is not None:
+        config = replace(
+            config,
+            runtime=replace(config.runtime, hf_home=str(args.hf_home)),
+        )
+    if args.local_files_only:
+        config = replace(
+            config,
+            asr=replace(config.asr, local_files_only=True),
+            llm=replace(config.llm, local_files_only=True),
+        )
+    if args.max_turns is not None or args.max_new_tokens is not None:
+        llm_changes: dict[str, int] = {}
+        if args.max_turns is not None:
+            if args.max_turns < 1:
+                raise SystemExit("--max-turns must be at least 1")
+            llm_changes["max_turns"] = args.max_turns
+        if args.max_new_tokens is not None:
+            if args.max_new_tokens < 1:
+                raise SystemExit("--max-new-tokens must be at least 1")
+            llm_changes["max_new_tokens"] = args.max_new_tokens
+        config = replace(config, llm=replace(config.llm, **llm_changes))
+
+    # Must run before transformers / huggingface_hub are imported.
+    hf_home = configure_hf_environment(config.runtime.hf_home, force=True)
+
     split = args.split or config.runtime.split
     dataset_root = (
         args.dataset_root
@@ -174,7 +228,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"LifeMate | split={split} | samples={len(items)} | dry_run={args.dry_run}\n"
         f"ASR={type(pipeline.asr).__name__} | "
         f"Agent={type(pipeline.agent).__name__} | "
-        f"dataset_root={dataset_root}"
+        f"dataset_root={dataset_root}\n"
+        f"HF_HOME={hf_home} | checkpoints={CHECKPOINTS_DIR}"
     )
     if config.runtime.batch_size != 1:
         print(

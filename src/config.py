@@ -34,6 +34,9 @@ class ASRConfig:
 
     name: str = "dummy"
     model_path: str = ""
+    repo_id: str = ""
+    revision: str = ""
+    local_files_only: bool = False
     device: str = "cpu"
     sample_rate: int = 16_000
     language: str = "vi"
@@ -46,6 +49,9 @@ class LLMConfig:
 
     name: str = "dummy"
     model_path: str = ""
+    repo_id: str = ""
+    revision: str = ""
+    local_files_only: bool = False
     device: str = "cpu"
     max_turns: int = 6
     temperature: float = 0.0
@@ -71,6 +77,8 @@ class RuntimeConfig:
     output_path: str = "submission.jsonl"
     batch_size: int = 1
     dry_run_limit: int = 3
+    #: Hugging Face cache root; relative paths are resolved from ``tanlm/``.
+    hf_home: str = ".cache/huggingface"
 
 
 @dataclass(frozen=True)
@@ -172,6 +180,9 @@ def load_config(path: str | Path) -> AppConfig:
     asr = ASRConfig(
         name=_string(asr_raw, "name", "dummy").strip().lower(),
         model_path=_string(asr_raw, "model_path", ""),
+        repo_id=_string(asr_raw, "repo_id", ""),
+        revision=_string(asr_raw, "revision", ""),
+        local_files_only=_boolean(asr_raw, "local_files_only", False),
         device=_string(asr_raw, "device", "cpu").strip().lower(),
         sample_rate=_integer(asr_raw, "sample_rate", 16_000),
         language=_string(asr_raw, "language", "vi"),
@@ -180,6 +191,9 @@ def load_config(path: str | Path) -> AppConfig:
     llm = LLMConfig(
         name=_string(llm_raw, "name", "dummy").strip().lower(),
         model_path=_string(llm_raw, "model_path", ""),
+        repo_id=_string(llm_raw, "repo_id", ""),
+        revision=_string(llm_raw, "revision", ""),
+        local_files_only=_boolean(llm_raw, "local_files_only", False),
         device=_string(llm_raw, "device", "cpu").strip().lower(),
         max_turns=_integer(llm_raw, "max_turns", 6),
         temperature=_floating(llm_raw, "temperature", 0.0),
@@ -199,6 +213,7 @@ def load_config(path: str | Path) -> AppConfig:
         output_path=_string(runtime_raw, "output_path", "submission.jsonl"),
         batch_size=_integer(runtime_raw, "batch_size", 1),
         dry_run_limit=_integer(runtime_raw, "dry_run_limit", 3),
+        hf_home=_string(runtime_raw, "hf_home", ".cache/huggingface"),
     )
 
     if asr.sample_rate <= 0:

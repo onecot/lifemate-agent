@@ -8,14 +8,39 @@ from .asr import BaseASR, DummyASR, ZipformerASR
 from .config import AppConfig
 from .llm import BaseAgent, DummyAgent, QwenAgent
 from .pipeline import LifeMatePipeline
+from .utils.checkpoints import default_checkpoint_dir, looks_like_repo_id
+from .utils.paths import resolve_project_path
 
 __all__ = ["build_agent", "build_asr", "build_pipeline"]
+
+
+def _checkpoint_path(
+    model_path: str,
+    repo_id: str,
+    kind: str,
+) -> str:
+    """Resolve a configured model path, falling back to the repo-id directory.
+
+    A repo id may be placed directly in ``model_path`` (without ``repo_id``);
+    the model plug-in detects it and downloads into the canonical
+    ``checkpoints/<kind>/<slug>`` directory.
+    """
+
+    if model_path:
+        resolved = resolve_project_path(model_path)
+        if not resolved.exists() and looks_like_repo_id(model_path):
+            return model_path
+        return str(resolved)
+    if repo_id:
+        return str(default_checkpoint_dir(kind, repo_id))
+    return ""
 
 
 def build_asr(config: AppConfig, dry_run: bool = False) -> BaseASR:
     """Create the configured ASR plug-in.
 
     ``dry_run=True`` forces :class:`DummyASR`, regardless of the YAML value.
+    Relative ``model_path`` / ``bpe_path`` values are resolved from ``tanlm/``.
     """
 
     name = "dummy" if dry_run else config.asr.name
@@ -26,11 +51,22 @@ def build_asr(config: AppConfig, dry_run: bool = False) -> BaseASR:
         return DummyASR(transcript=transcript)
 
     if name in {"zipformer", "zipformer_asr"}:
+        model_path = _checkpoint_path(
+            config.asr.model_path, config.asr.repo_id, "asr"
+        )
+        # Keep bpe_path relative: the plug-in tries tanlm/ first, then the
+        # checkpoint directory (so both "checkpoints/..." and "bpe.model" work).
+        bpe_path = options.pop("bpe_path", None)
         return ZipformerASR(
-            model_path=config.asr.model_path,
+            model_path=model_path,
+            repo_id=config.asr.repo_id,
+            revision=config.asr.revision,
+            local_files_only=config.asr.local_files_only,
             device=config.asr.device,
             sample_rate=config.asr.sample_rate,
             language=config.asr.language,
+            bpe_path=bpe_path,
+            hf_home=config.runtime.hf_home,
             **options,
         )
 
@@ -71,8 +107,14 @@ def build_agent(
     if name in {"qwen", "qwen_agent"}:
         options.pop("drop_empty_arguments", None)
         use_native = bool(options.pop("use_native_tool_calling", False))
+        model_path = _checkpoint_path(
+            config.llm.model_path, config.llm.repo_id, "llm"
+        )
         return QwenAgent(
-            model_path=config.llm.model_path,
+            model_path=model_path,
+            repo_id=config.llm.repo_id,
+            revision=config.llm.revision,
+            local_files_only=config.llm.local_files_only,
             device=config.llm.device,
             max_turns=config.llm.max_turns,
             temperature=config.llm.temperature,
@@ -80,6 +122,7 @@ def build_agent(
             catalog=catalog,
             validator_config=config.validator,
             use_native_tool_calling=use_native,
+            hf_home=config.runtime.hf_home,
             **options,
         )
 

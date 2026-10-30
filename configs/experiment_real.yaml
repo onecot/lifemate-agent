@@ -1,0 +1,61 @@
+# =============================================================================
+# Real-model configuration: ZipFormer ASR + Qwen2.5 LLM
+#
+# Weights live entirely inside tanlm/checkpoints/.  If a directory is missing
+# or incomplete, the plug-in downloads `repo_id` into `model_path` through
+# Hugging Face Hub.  The cache is tanlm/.cache/huggingface/.
+#
+# First run:
+#   cd tanlm
+#   python scripts/download_models.py --config configs/experiment_real.yaml
+#
+# Then smoke-test 3 samples:
+#   python infer.py --config configs/experiment_real.yaml --limit 3
+# =============================================================================
+
+asr:
+  name: zipformer
+  # Relative paths are resolved from tanlm/.
+  model_path: checkpoints/asr/zipformer-150m-cr-ctc-rnnt-6000h
+  repo_id: hynt/ZipFormer-150M-CR-CTC-RNNT-6000h
+  revision: main
+  local_files_only: false
+  # "auto" selects cuda:0 when available, otherwise cpu.
+  device: auto
+  sample_rate: 16000
+  language: vi
+  options:
+    bpe_path: checkpoints/asr/zipformer-150m-cr-ctc-rnnt-6000h/bpe.model
+    chunk_size: 1.0
+    num_mel_bins: 80
+    lowercase: true
+
+llm:
+  name: qwen
+  model_path: checkpoints/llm/Qwen2.5-3B-Instruct
+  repo_id: Qwen/Qwen2.5-3B-Instruct
+  revision: main
+  local_files_only: false
+  # Set to "cpu" if the GPU does not have enough free memory for a 3B model.
+  device: auto
+  max_turns: 6
+  temperature: 0.0
+  max_new_tokens: 512
+  options:
+    torch_dtype: auto
+    attn_implementation: sdpa
+    trust_remote_code: true
+    use_native_tool_calling: false
+
+validator:
+  drop_empty_arguments: true
+  ground_places: true
+  repair_tool_names: true
+
+runtime:
+  split: public_test
+  dataset_root: Dataset
+  output_path: submission_real.jsonl
+  batch_size: 1
+  dry_run_limit: 3
+  hf_home: .cache/huggingface

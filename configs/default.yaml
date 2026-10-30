@@ -4,12 +4,21 @@
 # Every section is injected into the pipeline by src/factory.py.  The dry-run
 # mode (python infer.py --dry-run) overrides asr.name / llm.name with "dummy"
 # so the full data flow can be checked without loading any model.
+#
+# Cache / weights:
+#   HF_HOME      = tanlm/.cache/huggingface
+#   checkpoints  = tanlm/checkpoints/asr/ and tanlm/checkpoints/llm/
 # =============================================================================
 
 asr:
   # dummy | zipformer
   name: dummy
+  # Local checkpoint directory (relative paths start at tanlm/).
   model_path: ""
+  # Optional Hugging Face fallback used when model_path is missing/incomplete.
+  repo_id: ""
+  revision: ""
+  local_files_only: false
   device: cpu
   sample_rate: 16000
   language: vi
@@ -22,7 +31,11 @@ asr:
 llm:
   # dummy | qwen
   name: dummy
-  model_path: Qwen/Qwen2.5-3B-Instruct
+  model_path: ""
+  # Optional Hugging Face fallback used when model_path is missing/incomplete.
+  repo_id: Qwen/Qwen2.5-3B-Instruct
+  revision: ""
+  local_files_only: false
   device: cpu
   max_turns: 6
   temperature: 0.0
@@ -49,3 +62,5 @@ runtime:
   batch_size: 1
   # Number of samples used by --dry-run when --limit is not given.
   dry_run_limit: 3
+  # Hugging Face cache root, relative to tanlm/.
+  hf_home: .cache/huggingface

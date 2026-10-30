@@ -9,7 +9,15 @@ thay thế bằng implementation thật mà không sửa `infer.py`.
 ```
 tanlm/
 ├── configs/
-│   └── default.yaml          # model path, device, max_turns, temperature, batch_size
+│   ├── default.yaml          # dummy, chạy dry-run ngay
+│   └── experiment_real.yaml  # ZipFormer + Qwen2.5
+├── checkpoints/              # weights thật (gitignored)
+│   ├── asr/
+│   └── llm/
+├── .cache/huggingface/       # HF_HOME mặc định (gitignored)
+├── scripts/
+│   ├── download_models.py    # tải weights vào checkpoints/
+│   └── check_models.py       # load thử ASR/LLM
 ├── src/
 │   ├── types.py              # ToolEnv Protocol + type aliases
 │   ├── config.py             # YAML -> typed dataclasses
@@ -18,56 +26,91 @@ tanlm/
 │   ├── asr/
 │   │   ├── base.py           # BaseASR.transcribe(audio_path) -> str
 │   │   ├── dummy.py          # DummyASR (dry-run)
-│   │   └── zipformer_asr.py  # khung ZipFormer, lazy import torch
+│   │   └── zipformer_asr.py  # ZipFormer TorchScript + RNNT greedy
 │   ├── llm/
 │   │   ├── base.py           # BaseAgent.run(transcript, context, env) -> (calls, hash)
 │   │   ├── dummy.py          # DummyAgent (dry-run)
-│   │   ├── qwen_agent.py     # khung Qwen + ReAct loop
+│   │   ├── qwen_agent.py     # Qwen + ReAct/tool loop
 │   │   └── prompt.py         # prompt templates
 │   ├── validator/
 │   │   ├── validator.py      # validate trước env.call(), drop-args, repair tên tool
 │   │   └── grounding.py      # map "nhà"/"công ty"/ID từ context
 │   └── utils/
+│       ├── checkpoints.py    # resolve / tải checkpoint
+│       ├── paths.py          # HF_HOME, PROJECT_ROOT, checkpoints/
 │       ├── context.py        # đọc installed_apps / user_profile
+│       ├── device.py         # auto -> cuda/cpu
 │       ├── io.py             # JSON / JSONL
 │       └── yaml_lite.py      # YAML loader không cần PyYAML
 ├── infer.py                  # entry point, một ToolEnv cho mỗi sample
+├── env.sh                    # export HF_HOME cho shell
 └── README.md
 ```
 
-## Luồng dữ liệu
+## Cache Hugging Face (`HF_HOME`)
 
-```
-sample JSONL
-   │
-   ├─ audio ──> BaseASR.transcribe ──> transcript
-   │
-   └─ context ──┐
-                ├─> BaseAgent.run(transcript, context, env)
-   transcript ──┘          │
-                           ├─ prompt (transcript + context + tool catalog)
-                           ├─ Qwen/Dummy chọn tool
-                           ├─ Grounder map địa chỉ/ID từ context
-                           ├─ ToolExecutor.validate()  (env.validate)
-                           ├─ ToolExecutor.call()      (env.call, chỉ khi valid)
-                           └─ lặp đến final / max_turns
-                                    │
-                                    ▼
-                    env.get_tool_calls(), env.get_state_hash()
-                                    │
-                                    ▼
-             {"id", "tool_calls", "state_hash"} -> submission.jsonl
+Mặc định của project là:
+
+```text
+tanlm/.cache/huggingface/
+├── hub/        # snapshot + metadata
+├── datasets/
+├── assets/
+└── xet/
 ```
 
-`infer.py` tạo **đúng một** `ToolEnv(split, sample_id, root=...)` cho mỗi
-sample. Không đọc trực tiếp `state.json`; mọi dữ liệu đi qua tool.
+Cơ chế được đặt ở 3 lớp:
 
-## Chạy dry-run
+1. **Trong code**: `src/utils/paths.py::configure_hf_environment()` set
+   `HF_HOME`, `HF_HUB_CACHE`, `HF_DATASETS_CACHE`, `HF_ASSETS_CACHE`,
+   `HF_XET_CACHE`, `TRANSFORMERS_CACHE` **trước khi** import
+   `transformers` / `huggingface_hub`. `infer.py` và các model plug-in gọi hàm
+   này trước lazy-import.
+2. **Trong config**: `runtime.hf_home: .cache/huggingface`.
+3. **Trong shell** (tuỳ chọn): `source env.sh` nếu chạy `huggingface-cli` hoặc
+   script bên ngoài. Script này **luôn ép** `HF_HOME` về project default; muốn
+   dùng cache khác trong shell hiện tại thì chạy
+   `TANLM_HF_HOME=/path/to/cache source env.sh`.
 
-Không cần torch/transformers/model:
+Override khi cần:
 
 ```bash
-cd tanlm
+python infer.py --config configs/experiment_real.yaml --hf-home /path/to/cache
+# hoặc sửa runtime.hf_home trong YAML
+```
+
+## Checkpoints
+
+Weights nằm hoàn toàn trong:
+
+```text
+tanlm/checkpoints/asr/zipformer-150m-cr-ctc-rnnt-6000h/
+tanlm/checkpoints/llm/Qwen2.5-3B-Instruct/
+```
+
+Mỗi model có 2 nguồn:
+
+- `model_path`: thư mục local (ưu tiên);
+- `repo_id`: repo Hugging Face để tự tải khi thư mục thiếu/không đầy đủ.
+
+Thứ tự resolve trong `src/utils/checkpoints.py`:
+
+1. local checkpoint đã đủ file -> dùng luôn;
+2. local file đơn lẻ (ví dụ `jit_script.pt`) -> dùng luôn;
+3. `repo_id` + `model_path` -> `snapshot_download(local_dir=model_path)`;
+4. `local_files_only: true` -> báo lỗi rõ ràng, không gọi mạng.
+
+File bắt buộc:
+
+| Model | File |
+| --- | --- |
+| ZipFormer | `jit_script.pt`, `bpe.model` |
+| Qwen | `config.json`, `tokenizer_config.json`, ít nhất một `*.safetensors` hoặc `*.bin` |
+
+## Chạy dry-run (không cần model)
+
+```bash
+cd /path/to/ZaloAI/tanlm
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python infer.py --dry-run
 ```
 
@@ -79,42 +122,147 @@ Mặc định dry-run:
 - `DummyAgent` gọi tối đa một read tool an toàn (nếu được cài) để kiểm tra
   luồng validate -> call -> state hash.
 
-Chạy toàn bộ public test với model thật (sau khi đổi `asr.name: zipformer`
-và `llm.name: qwen` trong config, hoặc trỏ `--config` tới config thật):
+## Chạy model thật
+
+### 0. Chọn Python có torch/transformers
+
+`tanlm/.venv` chỉ đủ cho dry-run. Model thật cần `torch`, `transformers`,
+`sentencepiece`, `soundfile`, `torchaudio`, `huggingface_hub`. Trong workspace
+này có thể dùng:
 
 ```bash
-cd tanlm
-python infer.py --split public_test --output submission.jsonl
+PY=/path/to/ZaloAI/env/venv-se-py310-torch2.6/bin/python
 ```
 
-Lưu ý: `configs/default.yaml` cố ý để `dummy` để clone về là chạy được ngay.
-Các plug-in thật cần `torch`, `transformers` và checkpoint tương ứng; phần load
-model được lazy-import nên môi trường không có các thư viện này vẫn chạy được
-dry-run.
+Hoặc trỏ `PY` tới virtualenv của bạn.
 
-Hoặc smoke test 5 sample:
+### 1. Tải weights vào `tanlm/checkpoints/`
 
 ```bash
-python infer.py --limit 5 --output /tmp/submission.jsonl
+cd /path/to/ZaloAI/tanlm
+source env.sh
+
+# Kiểm tra cấu hình và đường dẫn, chưa tải
+$PY scripts/download_models.py --config configs/experiment_real.yaml --dry-run
+
+# Chỉ tải ASR (~589 MB)
+$PY scripts/download_models.py --config configs/experiment_real.yaml --only asr
+
+# Chỉ tải LLM (~5.8 GB)
+$PY scripts/download_models.py --config configs/experiment_real.yaml --only llm
+
+# Tải cả hai
+$PY scripts/download_models.py --config configs/experiment_real.yaml
+```
+
+Kiểm tra lại mà không cần mạng:
+
+```bash
+$PY scripts/download_models.py --config configs/experiment_real.yaml --check
+```
+
+Nếu repo private/gated:
+
+```bash
+export HF_TOKEN=hf_xxx
+$PY scripts/download_models.py --config configs/experiment_real.yaml --token "$HF_TOKEN"
+```
+
+### 2. Load thử từng model
+
+```bash
+# ASR: load + transcribe 1 file
+PYTHONDONTWRITEBYTECODE=1 $PY scripts/check_models.py \
+  --config configs/experiment_real.yaml \
+  --audio Dataset/public_test/audio/public_0002/public_0002.wav
+
+# LLM: load + sinh ngắn (chậm trên CPU)
+PYTHONDONTWRITEBYTECODE=1 $PY scripts/check_models.py \
+  --config configs/experiment_real.yaml --llm --max-new-tokens 64
+```
+
+### 3. Smoke test pipeline 3–5 sample
+
+```bash
+# 3 sample, ghi outputs/submission_smoke.jsonl
+# (CPU: thêm --max-turns 2 --max-new-tokens 128 để chạy nhanh)
+PYTHONDONTWRITEBYTECODE=1 $PY infer.py \
+  --config configs/experiment_real.yaml \
+  --limit 3 \
+  --max-turns 2 \
+  --max-new-tokens 128 \
+  --output outputs/submission_smoke.jsonl
+
+# 5 sample
+PYTHONDONTWRITEBYTECODE=1 $PY infer.py \
+  --config configs/experiment_real.yaml \
+  --limit 5 \
+  --max-turns 2 \
+  --max-new-tokens 128 \
+  --output outputs/submission_smoke5.jsonl
+```
+
+Kiểm tra file output:
+
+```bash
+wc -l outputs/submission_smoke.jsonl
+head -1 outputs/submission_smoke.jsonl
+```
+
+### 4. Chạy toàn bộ public test
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 $PY infer.py \
+  --config configs/experiment_real.yaml \
+  --output submission_real.jsonl
+```
+
+Hoặc dùng `runtime.output_path` trong config (`submission_real.jsonl`):
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 $PY infer.py --config configs/experiment_real.yaml
+```
+
+Chạy offline, không cho tự tải:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 $PY infer.py \
+  --config configs/experiment_real.yaml \
+  --local-files-only \
+  --limit 1
 ```
 
 ## Cấu hình
 
-`configs/default.yaml`:
+`configs/experiment_real.yaml`:
 
 | Khóa | Ý nghĩa |
 | --- | --- |
-| `asr.name` | `dummy` hoặc `zipformer` |
-| `asr.model_path`, `asr.device` | checkpoint và thiết bị |
-| `llm.name` | `dummy` hoặc `qwen` |
-| `llm.model_path`, `llm.device` | checkpoint và thiết bị |
+| `asr.name` | `zipformer` |
+| `asr.model_path` | `checkpoints/asr/zipformer-150m-cr-ctc-rnnt-6000h` |
+| `asr.repo_id` | `hynt/ZipFormer-150M-CR-CTC-RNNT-6000h` |
+| `asr.options.bpe_path` | `checkpoints/asr/.../bpe.model` |
+| `llm.name` | `qwen` |
+| `llm.model_path` | `checkpoints/llm/Qwen2.5-3B-Instruct` |
+| `llm.repo_id` | `Qwen/Qwen2.5-3B-Instruct` |
+| `llm.device` | `auto`, `cpu`, `cuda:0`, ... |
 | `llm.max_turns` | số lượt tool tối đa |
 | `llm.temperature` | 0 = greedy |
 | `llm.max_new_tokens` | ngân sách sinh mỗi lượt |
+| `llm.options.torch_dtype` | `auto`, `float32`, `float16`, `bfloat16` |
+| `llm.options.attn_implementation` | `sdpa`, `flash_attention_2`, ... |
 | `runtime.batch_size` | dành cho batch loop tương lai; skeleton chạy tuần tự |
-| `runtime.dry_run_limit` | số sample mặc định của `--dry-run` |
+| `runtime.hf_home` | cache HF, mặc định `.cache/huggingface` |
 
 `--dry-run` luôn ép `asr.name=dummy` và `llm.name=dummy`, bất kể YAML.
+
+## Lưu ý phần cứng
+
+- ZipFormer 150M: ~589 MB weights, chạy tốt trên CPU.
+- Qwen2.5-3B: ~6 GB ở bf16/fp16, ~12 GB ở fp32.
+- Nếu GPU không đủ VRAM, đặt `llm.device: cpu` hoặc
+  `llm.options.device_map: auto` (cần `accelerate`).
+- Code có fallback: nếu `.to(cuda)` OOM, Qwen tự chuyển sang CPU (chậm hơn).
 
 ## Thêm plug-in mới
 
@@ -160,3 +308,11 @@ Mỗi dòng:
 
 `tool_calls` lấy từ `env.get_tool_calls()` (gồm cả call bị từ chối, nếu có).
 `state_hash` lấy từ `env.get_state_hash()` sau khi agent chạy xong.
+
+## An toàn dữ liệu
+
+- Mọi file sinh ra bởi project nằm trong `tanlm/`:
+  `.cache/huggingface/`, `checkpoints/`, `outputs/`, `submission*.jsonl`.
+- `sys.dont_write_bytecode = True` trước khi import `zaic_tools` để không tạo
+  `__pycache__` trong `Dataset/`.
+- Không đọc trực tiếp `state.json`; mọi dữ liệu đi qua `ToolEnv`.

@@ -37,10 +37,15 @@ Quy tắc:
 6. Với địa chỉ, có thể dùng "nhà", "công ty", "thành phố"; lớp validator sẽ map sang hồ sơ người dùng.
 7. Nếu tool trả về lỗi hoặc không tìm thấy dữ liệu, hãy thử cách khác hoặc kết thúc bằng {"final": ...}.
 8. Không đọc trực tiếp file state; mọi dữ liệu phải lấy qua tool.
+9. Không gọi lại cùng một tool với đúng bộ tham số đã gọi thành công.
+10. Nếu thiếu tham số bắt buộc (điểm đến, thời gian, người nhận, ...), gọi
+    {"tool": "sys.ask_missing_info", "arguments": {"tool_name": "<tool>", "params": ["<tham số>"]}}
+    thay vì bịa giá trị.
 
 Ví dụ:
 {"tool": "smart_home.get_status", "arguments": {}}
 {"tool": "smart_home.light_set", "arguments": {"device_id": "light_kitchen", "power": "on"}}
+{"tool": "sys.ask_missing_info", "arguments": {"tool_name": "ride_hailing.book", "params": ["dropoff"]}}
 {"final": "Đã bật đèn phòng khách."}
 """
 
@@ -52,6 +57,9 @@ def render_tools(
     """Render the installed tools and their parameter schemas."""
 
     installed = installed_tool_names(context)
+    # The meta tool is always available, even though it is not listed in
+    # ``installed_apps`` by the dataset.
+    installed.add("sys.ask_missing_info")
     specs = catalog_map(catalog)
     lines: list[str] = []
 

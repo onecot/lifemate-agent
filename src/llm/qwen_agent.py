@@ -1,4 +1,4 @@
-"""Qwen tool-calling agent skeleton.
+"""Qwen tool-calling agent backed by a local or Hub checkpoint.
 
 The loop is deliberately small and explicit:
 
@@ -9,18 +9,28 @@ The loop is deliberately small and explicit:
    ``max_turns`` is reached.
 5. Return ``env.get_tool_calls()`` and ``env.get_state_hash()``.
 
-Model loading is lazy.  Tests and dry-runs can inject a ``generator`` callable,
-so the control flow is testable without transformers / torch.
+Weights are resolved from ``tanlm/checkpoints/llm/`` by default.  When the
+directory is missing or incomplete and a ``repo_id`` is configured, the model is
+downloaded from the Hugging Face Hub into that directory.  Loading is lazy so
+dry-runs and unit tests never import torch / transformers.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from ..config import ValidatorConfig
 from ..types import Context, ToolCalls, ToolEnv
+from ..utils.checkpoints import (
+    default_checkpoint_dir,
+    looks_like_repo_id,
+    resolve_checkpoint,
+)
+from ..utils.device import resolve_device
+from ..utils.paths import configure_hf_environment, resolve_project_path
 from ..validator.validator import ToolExecutor
 from .base import BaseAgent
 from .prompt import build_messages
@@ -30,6 +40,10 @@ __all__ = ["QwenAgent", "parse_action"]
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 
 Generator = Callable[[Sequence[dict[str, str]]], str]
+
+#: Files required to load a causal-LM checkpoint offline.
+_REQUIRED_FILES = ("config.json", "tokenizer_config.json")
+_REQUIRED_ANY = ("*.safetensors", "pytorch_model*.bin", "*.bin")
 
 
 def _extract_json(text: str) -> Any:
@@ -123,8 +137,13 @@ class QwenAgent(BaseAgent):
     """Qwen chat model with a validate-before-call ReAct loop.
 
     Args:
-        model_path: Hugging Face id or local checkpoint.
-        device: ``cpu``, ``cuda``, ``cuda:0``, ...
+        model_path: Local checkpoint directory, or a Hugging Face repo id.
+            Relative paths are resolved from ``tanlm/``.
+        repo_id: Optional Hub repository used when ``model_path`` is missing or
+            incomplete.
+        revision: Hub branch/tag/commit.
+        local_files_only: Never contact the Hub.
+        device: ``cpu``, ``cuda``, ``cuda:0`` or ``auto``.
         max_turns: Maximum number of tool-calling turns.
         temperature: Sampling temperature; ``0`` means greedy decoding.
         max_new_tokens: Generation budget per turn.
@@ -133,15 +152,32 @@ class QwenAgent(BaseAgent):
         generator: Optional callable ``messages -> text`` for tests.  When
             provided, no model is loaded.
         use_native_tool_calling: Reserved for the tokenizer's tool template.
-        **options: Extra generation options kept for future use.
+        hf_home: Hugging Face cache root (defaults to
+            ``tanlm/.cache/huggingface``).
+        token: Hub token; defaults to ``$HF_TOKEN``.
+        download: Set to ``False`` to disable automatic downloads.
+        torch_dtype: ``auto``, ``float32``, ``float16``, ``bfloat16`` or a torch
+            dtype object.
+        attn_implementation: Optional transformers attention backend (``sdpa``,
+            ``flash_attention_2``, ...).
+        device_map: Optional transformers device map (for example ``auto``).
+        trust_remote_code: Forwarded to ``from_pretrained``.
+        enable_thinking: Forwarded to the chat template when not ``None``
+            (Qwen3-style models).
+        **options: Extra generation options (``top_p``, ``repetition_penalty``).
 
     Raises:
-        ValueError: If ``model_path`` is empty and no generator is provided.
+        ValueError: If neither ``model_path``/``repo_id`` nor a generator is
+            provided, or if ``max_turns < 1``.
     """
 
     def __init__(
         self,
-        model_path: str,
+        model_path: str = "",
+        *,
+        repo_id: str = "",
+        revision: str = "",
+        local_files_only: bool = False,
         device: str = "cpu",
         max_turns: int = 6,
         temperature: float = 0.0,
@@ -150,14 +186,32 @@ class QwenAgent(BaseAgent):
         validator_config: ValidatorConfig | None = None,
         generator: Generator | None = None,
         use_native_tool_calling: bool = False,
+        hf_home: str | None = None,
+        token: str | None = None,
+        download: bool = True,
+        torch_dtype: Any = "auto",
+        attn_implementation: str | None = None,
+        device_map: str | Mapping[str, Any] | None = None,
+        trust_remote_code: bool = True,
+        enable_thinking: bool | None = None,
         **options: Any,
     ) -> None:
-        if generator is None and not model_path:
-            raise ValueError("QwenAgent requires model_path or a generator callable")
+        # Accept a Hub repo id directly in ``model_path``.
+        if model_path and not Path(model_path).exists() and looks_like_repo_id(model_path):
+            repo_id = repo_id or model_path
+            model_path = ""
+
+        if generator is None and not model_path and not repo_id:
+            raise ValueError(
+                "QwenAgent requires model_path, repo_id, or a generator callable"
+            )
         if max_turns < 1:
             raise ValueError("max_turns must be at least 1")
 
         self.model_path = model_path
+        self.repo_id = repo_id
+        self.revision = revision
+        self.local_files_only = local_files_only
         self.device = device
         self.max_turns = max_turns
         self.temperature = temperature
@@ -166,18 +220,85 @@ class QwenAgent(BaseAgent):
         self.validator_config = validator_config or ValidatorConfig()
         self.generator = generator
         self.use_native_tool_calling = use_native_tool_calling
+        self.hf_home = hf_home
+        self.token = token
+        self.download = download
+        self.torch_dtype = torch_dtype
+        self.attn_implementation = attn_implementation
+        self.device_map = device_map
+        self.trust_remote_code = trust_remote_code
+        self.enable_thinking = enable_thinking
         self.options = options
 
         self._model: Any = None
         self._tokenizer: Any = None
+        self._resolved_path: Any = None
+
+    # ------------------------------------------------------------------
+    # Checkpoint resolution / loading
+    # ------------------------------------------------------------------
+    def _resolve_model_path(self) -> Any:
+        """Locate the local checkpoint, downloading it when necessary."""
+
+        if self._resolved_path is not None:
+            return self._resolved_path
+
+        if self.model_path:
+            target = resolve_project_path(self.model_path)
+        elif self.repo_id:
+            target = default_checkpoint_dir("llm", self.repo_id)
+        else:  # pragma: no cover - guarded by __init__
+            raise ValueError("QwenAgent requires model_path or repo_id")
+
+        self._resolved_path = resolve_checkpoint(
+            self.model_path or None,
+            target_dir=target,
+            repo_id=self.repo_id,
+            kind="llm",
+            revision=self.revision or None,
+            token=self.token,
+            local_files_only=self.local_files_only,
+            download=self.download,
+            required_files=_REQUIRED_FILES,
+            required_any=_REQUIRED_ANY,
+            hf_home=self.hf_home,
+        )
+        return self._resolved_path
+
+    def _select_dtype(self, torch: Any, device: str) -> Any:
+        """Map the configured dtype to a concrete torch dtype."""
+
+        value = self.torch_dtype
+        if value is None or (isinstance(value, str) and value.lower() in {"auto", ""}):
+            if device.startswith("cuda"):
+                try:
+                    return torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+                except Exception:  # pragma: no cover - old GPU / driver
+                    return torch.float16
+            return torch.float32
+        if isinstance(value, str):
+            aliases = {
+                "fp32": "float32",
+                "fp16": "float16",
+                "bf16": "bfloat16",
+            }
+            name = aliases.get(value.lower(), value.lower())
+            dtype = getattr(torch, name, None)
+            if dtype is None:
+                raise ValueError(f"Unknown torch_dtype {value!r}")
+            return dtype
+        return value
 
     def _ensure_model(self) -> None:
         """Lazy-load tokenizer and causal LM."""
 
         if self._model is not None:
             return
+
+        configure_hf_environment(self.hf_home, force=bool(self.hf_home))
         try:
-            import torch  # noqa: F401  # type: ignore[import-not-found]
+            import torch  # type: ignore[import-not-found]
+            import transformers  # type: ignore[import-not-found]
             from transformers import (  # type: ignore[import-not-found]
                 AutoModelForCausalLM,
                 AutoTokenizer,
@@ -188,18 +309,77 @@ class QwenAgent(BaseAgent):
                 "real inference environment, or use `python infer.py --dry-run`."
             ) from exc
 
-        self._tokenizer = AutoTokenizer.from_pretrained(
-            self.model_path,
-            trust_remote_code=True,
-        )
-        self._model = AutoModelForCausalLM.from_pretrained(
-            self.model_path,
-            torch_dtype="auto",
-            trust_remote_code=True,
-        )
-        self._model.to(self.device)
-        self._model.eval()
+        model_path = self._resolve_model_path()
+        self.device = resolve_device(self.device)
 
+        self._tokenizer = AutoTokenizer.from_pretrained(
+            str(model_path),
+            trust_remote_code=self.trust_remote_code,
+            use_fast=True,
+        )
+        if self._tokenizer.pad_token_id is None and self._tokenizer.eos_token_id is not None:
+            self._tokenizer.pad_token = self._tokenizer.eos_token
+
+        dtype = self._select_dtype(torch, self.device)
+        # transformers >= 5 renamed `torch_dtype` to `dtype`; keep 4.x support.
+        try:
+            major_version = int(transformers.__version__.split(".", 1)[0])
+        except (AttributeError, ValueError):  # pragma: no cover - unusual build
+            major_version = 4
+        dtype_key = "dtype" if major_version >= 5 else "torch_dtype"
+        load_kwargs: dict[str, Any] = {
+            "trust_remote_code": self.trust_remote_code,
+            dtype_key: dtype,
+        }
+        if self.attn_implementation:
+            load_kwargs["attn_implementation"] = self.attn_implementation
+        if self.device_map is not None:
+            load_kwargs["device_map"] = self.device_map
+        else:
+            load_kwargs["low_cpu_mem_usage"] = True
+
+        try:
+            model = AutoModelForCausalLM.from_pretrained(str(model_path), **load_kwargs)
+        except (RuntimeError, ValueError) as exc:
+            if (
+                self.device_map is None
+                and self.device.startswith("cuda")
+                and "out of memory" in str(exc).lower()
+            ):
+                torch.cuda.empty_cache()
+                self.device = "cpu"
+                load_kwargs[dtype_key] = torch.float32
+                model = AutoModelForCausalLM.from_pretrained(
+                    str(model_path), **load_kwargs
+                )
+            else:
+                raise
+
+        if self.device_map is None:
+            try:
+                model.to(self.device)
+            except RuntimeError as exc:
+                if (
+                    self.device.startswith("cuda")
+                    and "out of memory" in str(exc).lower()
+                ):
+                    torch.cuda.empty_cache()
+                    self.device = "cpu"
+                    model.to("cpu")
+                else:
+                    raise
+
+        model.eval()
+        self._model = model
+
+    def load(self) -> None:
+        """Eagerly load the model (useful for smoke tests)."""
+
+        self._ensure_model()
+
+    # ------------------------------------------------------------------
+    # Generation
+    # ------------------------------------------------------------------
     def _generate(self, messages: Sequence[dict[str, str]]) -> str:
         """Generate one assistant message."""
 
@@ -212,26 +392,49 @@ class QwenAgent(BaseAgent):
 
         import torch  # type: ignore[import-not-found]
 
+        template_kwargs: dict[str, Any] = {}
+        if self.enable_thinking is not None:
+            template_kwargs["enable_thinking"] = self.enable_thinking
+
         prompt = self._tokenizer.apply_chat_template(
             list(messages),
             tokenize=False,
             add_generation_prompt=True,
+            **template_kwargs,
         )
-        inputs = self._tokenizer(prompt, return_tensors="pt").to(self.device)
+        inputs = self._tokenizer(prompt, return_tensors="pt")
+        model_device = getattr(self._model, "device", self.device)
+        inputs = {key: value.to(model_device) for key, value in inputs.items()}
+
         generation_kwargs: dict[str, Any] = {
             "max_new_tokens": self.max_new_tokens,
             "do_sample": self.temperature > 0,
+            "pad_token_id": self._tokenizer.pad_token_id,
+            "eos_token_id": self._tokenizer.eos_token_id,
         }
         if self.temperature > 0:
             generation_kwargs["temperature"] = self.temperature
+            generation_kwargs["top_p"] = float(self.options.get("top_p", 0.95))
+        if "repetition_penalty" in self.options:
+            generation_kwargs["repetition_penalty"] = float(
+                self.options["repetition_penalty"]
+            )
 
-        with torch.no_grad():
+        with torch.inference_mode():
             output = self._model.generate(**inputs, **generation_kwargs)
 
         prompt_length = inputs["input_ids"].shape[-1]
         new_tokens = output[0][prompt_length:]
         return self._tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
 
+    def generate(self, messages: Sequence[dict[str, str]]) -> str:
+        """Public wrapper around :meth:`_generate` for smoke tests."""
+
+        return self._generate(messages)
+
+    # ------------------------------------------------------------------
+    # Agent loop
+    # ------------------------------------------------------------------
     def run(
         self,
         transcript: str,
@@ -248,6 +451,10 @@ class QwenAgent(BaseAgent):
             repair_tool_names=self.validator_config.repair_tool_names,
         )
         messages = build_messages(transcript, context, self.catalog)
+        # Successful (tool, prepared-arguments) pairs.  Repeating one would
+        # mutate the simulated state twice (for example booking two rides), so
+        # the loop stops instead of executing the duplicate.
+        successful_calls: set[tuple[str, str]] = set()
 
         for _ in range(self.max_turns):
             raw = self._generate(messages)
@@ -270,11 +477,37 @@ class QwenAgent(BaseAgent):
             if "final" in action:
                 break
 
+            prepared_tool, prepared_arguments = executor.prepare(
+                action["tool"],
+                action.get("arguments") or {},
+                context,
+            )
+            signature = (
+                prepared_tool,
+                json.dumps(prepared_arguments, ensure_ascii=False, sort_keys=True),
+            )
+            if signature in successful_calls:
+                # Task already completed; do not execute the same mutation twice.
+                messages.append({"role": "assistant", "content": raw})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Tool này đã được gọi thành công với đúng tham số đó. "
+                            'Không gọi lại; trả về {"final": "..."} nếu đã xong.'
+                        ),
+                    }
+                )
+                break
+
             outcome = executor.call(
                 action["tool"],
                 action.get("arguments") or {},
                 context,
             )
+            if outcome.ok:
+                successful_calls.add(signature)
+
             messages.append({"role": "assistant", "content": raw})
             messages.append(
                 {
