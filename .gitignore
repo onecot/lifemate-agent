@@ -32,6 +32,8 @@ ENV/
 *.7z
 
 # Model / cache
+.hf_cache/
+hf_cache/
 models/
 checkpoints/
 .cache/

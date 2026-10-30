@@ -1,0 +1,51 @@
+# =============================================================================
+# LifeMate modular pipeline configuration
+#
+# Every section is injected into the pipeline by src/factory.py.  The dry-run
+# mode (python infer.py --dry-run) overrides asr.name / llm.name with "dummy"
+# so the full data flow can be checked without loading any model.
+# =============================================================================
+
+asr:
+  # dummy | zipformer
+  name: dummy
+  model_path: ""
+  device: cpu
+  sample_rate: 16000
+  language: vi
+  options:
+    # DummyASR returns this text when it is not empty.
+    mock_transcript: ""
+    # Reserved for the real ZipFormer front-end.
+    chunk_size: 1.0
+
+llm:
+  # dummy | qwen
+  name: dummy
+  model_path: Qwen/Qwen2.5-3B-Instruct
+  device: cpu
+  max_turns: 6
+  temperature: 0.0
+  max_new_tokens: 512
+  options:
+    # Use the tokenizer's native tool-calling template when available.
+    use_native_tool_calling: false
+
+validator:
+  # Remove empty optional arguments before env.validate().
+  drop_empty_arguments: true
+  # Map "nhà", "công ty", ... to home_address / work_address from context.
+  ground_places: true
+  # Repair small tool-name mistakes against the catalog (e.g. hyphen vs dot).
+  repair_tool_names: true
+
+runtime:
+  split: public_test
+  # Relative paths are resolved from the tanlm/ directory.
+  dataset_root: Dataset
+  output_path: submission.jsonl
+  # Reserved for a future batched ASR/LLM implementation; the skeleton loop is
+  # sequential so that every sample keeps its own ToolEnv session.
+  batch_size: 1
+  # Number of samples used by --dry-run when --limit is not given.
+  dry_run_limit: 3

@@ -1,0 +1,223 @@
+"""Typed configuration objects for the LifeMate pipeline.
+
+``configs/default.yaml`` is parsed by :mod:`src.utils.yaml_lite` and converted
+into the frozen dataclasses below.  Keeping a typed boundary here means the
+factory, pipeline and model plug-ins never need to know about YAML details.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+from .utils.yaml_lite import load_yaml
+
+__all__ = [
+    "ASRConfig",
+    "AppConfig",
+    "ConfigError",
+    "LLMConfig",
+    "RuntimeConfig",
+    "ValidatorConfig",
+    "load_config",
+]
+
+
+class ConfigError(ValueError):
+    """Raised when a configuration value is missing or has the wrong type."""
+
+
+@dataclass(frozen=True)
+class ASRConfig:
+    """Settings for the speech-recognition plug-in."""
+
+    name: str = "dummy"
+    model_path: str = ""
+    device: str = "cpu"
+    sample_rate: int = 16_000
+    language: str = "vi"
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class LLMConfig:
+    """Settings for the tool-calling agent plug-in."""
+
+    name: str = "dummy"
+    model_path: str = ""
+    device: str = "cpu"
+    max_turns: int = 6
+    temperature: float = 0.0
+    max_new_tokens: int = 512
+    options: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ValidatorConfig:
+    """Settings for the validate-before-call wrapper."""
+
+    drop_empty_arguments: bool = True
+    ground_places: bool = True
+    repair_tool_names: bool = True
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    """Data paths and loop settings shared by every plug-in."""
+
+    split: str = "public_test"
+    dataset_root: str = "Dataset"
+    output_path: str = "submission.jsonl"
+    batch_size: int = 1
+    dry_run_limit: int = 3
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    """Complete application configuration."""
+
+    asr: ASRConfig
+    llm: LLMConfig
+    validator: ValidatorConfig
+    runtime: RuntimeConfig
+    #: Raw YAML mapping, available for experimental plug-in options.
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+def _section(raw: Mapping[str, Any], name: str) -> Mapping[str, Any]:
+    value = raw.get(name, {})
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ConfigError(f"'{name}' must be a mapping, got {type(value).__name__}")
+    return value
+
+
+def _string(section: Mapping[str, Any], key: str, default: str) -> str:
+    value = section.get(key, default)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise ConfigError(f"'{key}' must be a string, got {type(value).__name__}")
+    return value
+
+
+def _integer(section: Mapping[str, Any], key: str, default: int) -> int:
+    value = section.get(key, default)
+    if isinstance(value, bool):
+        raise ConfigError(f"'{key}' must be an integer, got bool")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
+        return int(value)
+    raise ConfigError(f"'{key}' must be an integer, got {value!r}")
+
+
+def _floating(section: Mapping[str, Any], key: str, default: float) -> float:
+    value = section.get(key, default)
+    if isinstance(value, bool):
+        raise ConfigError(f"'{key}' must be a number, got bool")
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError as exc:
+            raise ConfigError(f"'{key}' must be a number, got {value!r}") from exc
+    raise ConfigError(f"'{key}' must be a number, got {value!r}")
+
+
+def _boolean(section: Mapping[str, Any], key: str, default: bool) -> bool:
+    value = section.get(key, default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "yes", "on", "1"}:
+            return True
+        if lowered in {"false", "no", "off", "0"}:
+            return False
+    raise ConfigError(f"'{key}' must be a boolean, got {value!r}")
+
+
+def _mapping(section: Mapping[str, Any], key: str) -> dict[str, Any]:
+    value = section.get(key, {})
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise ConfigError(f"'{key}' must be a mapping, got {type(value).__name__}")
+    return dict(value)
+
+
+def load_config(path: str | Path) -> AppConfig:
+    """Load and validate ``configs/default.yaml``.
+
+    Args:
+        path: YAML configuration file.
+
+    Returns:
+        A fully populated :class:`AppConfig`.
+
+    Raises:
+        ConfigError: If a value has the wrong type or an invalid range.
+    """
+
+    raw = load_yaml(path)
+    asr_raw = _section(raw, "asr")
+    llm_raw = _section(raw, "llm")
+    validator_raw = _section(raw, "validator")
+    runtime_raw = _section(raw, "runtime")
+
+    asr = ASRConfig(
+        name=_string(asr_raw, "name", "dummy").strip().lower(),
+        model_path=_string(asr_raw, "model_path", ""),
+        device=_string(asr_raw, "device", "cpu").strip().lower(),
+        sample_rate=_integer(asr_raw, "sample_rate", 16_000),
+        language=_string(asr_raw, "language", "vi"),
+        options=_mapping(asr_raw, "options"),
+    )
+    llm = LLMConfig(
+        name=_string(llm_raw, "name", "dummy").strip().lower(),
+        model_path=_string(llm_raw, "model_path", ""),
+        device=_string(llm_raw, "device", "cpu").strip().lower(),
+        max_turns=_integer(llm_raw, "max_turns", 6),
+        temperature=_floating(llm_raw, "temperature", 0.0),
+        max_new_tokens=_integer(llm_raw, "max_new_tokens", 512),
+        options=_mapping(llm_raw, "options"),
+    )
+    validator = ValidatorConfig(
+        drop_empty_arguments=_boolean(
+            validator_raw, "drop_empty_arguments", True
+        ),
+        ground_places=_boolean(validator_raw, "ground_places", True),
+        repair_tool_names=_boolean(validator_raw, "repair_tool_names", True),
+    )
+    runtime = RuntimeConfig(
+        split=_string(runtime_raw, "split", "public_test"),
+        dataset_root=_string(runtime_raw, "dataset_root", "Dataset"),
+        output_path=_string(runtime_raw, "output_path", "submission.jsonl"),
+        batch_size=_integer(runtime_raw, "batch_size", 1),
+        dry_run_limit=_integer(runtime_raw, "dry_run_limit", 3),
+    )
+
+    if asr.sample_rate <= 0:
+        raise ConfigError("'asr.sample_rate' must be positive")
+    if llm.max_turns < 1:
+        raise ConfigError("'llm.max_turns' must be at least 1")
+    if llm.temperature < 0:
+        raise ConfigError("'llm.temperature' must be non-negative")
+    if llm.max_new_tokens < 1:
+        raise ConfigError("'llm.max_new_tokens' must be at least 1")
+    if runtime.batch_size < 1:
+        raise ConfigError("'runtime.batch_size' must be at least 1")
+    if runtime.dry_run_limit < 0:
+        raise ConfigError("'runtime.dry_run_limit' must be non-negative")
+
+    return AppConfig(
+        asr=asr,
+        llm=llm,
+        validator=validator,
+        runtime=runtime,
+        raw=raw,
+    )
