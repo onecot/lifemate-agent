@@ -11,10 +11,12 @@
 # =============================================================================
 
 asr:
-  # dummy | zipformer
+  # dummy | zipformer | file
   name: dummy
   # Local checkpoint directory (relative paths start at tanlm/).
   model_path: ""
+  # JSONL transcript cache for `name: file` (e.g. transcribe.jsonl).
+  transcribe_path: ""
   # Optional Hugging Face fallback used when model_path is missing/incomplete.
   repo_id: ""
   revision: ""

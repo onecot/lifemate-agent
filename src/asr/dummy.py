@@ -20,7 +20,7 @@ class DummyASR(BaseASR):
     def __init__(self, transcript: str | None = None) -> None:
         self._transcript = str(transcript).strip() if transcript else None
 
-    def transcribe(self, audio_path: str) -> str:
+    def transcribe(self, audio_path: str, sample_id: str | None = None) -> str:
         """Return the configured mock transcript."""
 
         if self._transcript:

@@ -364,11 +364,12 @@ class ZipformerASR(BaseASR):
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
-    def transcribe(self, audio_path: str) -> str:
+    def transcribe(self, audio_path: str, sample_id: str | None = None) -> str:
         """Transcribe one audio file with ZipFormer.
 
         Args:
             audio_path: Path to the sample audio.
+            sample_id: Ignored; kept for parity with file-backed ASR plug-ins.
 
         Returns:
             Vietnamese transcript produced by the model.

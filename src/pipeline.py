@@ -12,6 +12,7 @@ template.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -25,12 +26,19 @@ __all__ = ["LifeMatePipeline", "PipelineResult"]
 
 @dataclass(frozen=True)
 class PipelineResult:
-    """Result of processing one sample."""
+    """Result of processing one sample.
+
+    The timing fields are measured with :func:`time.perf_counter` inside
+    :meth:`LifeMatePipeline.run`; they are not part of the submission format.
+    """
 
     sample_id: str
     transcript: str
     tool_calls: ToolCalls
     state_hash: str
+    asr_time: float = 0.0
+    llm_time: float = 0.0
+    total_time: float = 0.0
 
 
 class LifeMatePipeline:
@@ -72,7 +80,9 @@ class LifeMatePipeline:
         """
 
         sample_id = str(sample.get("id", ""))
-        transcript = self.asr.transcribe(str(audio_path))
+        started = time.perf_counter()
+        transcript = self.asr.transcribe(str(audio_path), sample_id=sample_id)
+        asr_time = time.perf_counter() - started
 
         context: Context = dict(sample.get("context") or {})
         history = sample.get("history")
@@ -82,10 +92,17 @@ class LifeMatePipeline:
             # Available to agents that only receive the context object.
             context.setdefault("tools_catalog", self.catalog)
 
+        llm_started = time.perf_counter()
         tool_calls, state_hash = self.agent.run(transcript, context, env)
+        llm_time = time.perf_counter() - llm_started
+        total_time = time.perf_counter() - started
+
         return PipelineResult(
             sample_id=sample_id,
             transcript=transcript,
             tool_calls=tool_calls,
             state_hash=state_hash,
+            asr_time=asr_time,
+            llm_time=llm_time,
+            total_time=total_time,
         )

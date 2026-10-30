@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from .asr import BaseASR, DummyASR, ZipformerASR
+from .asr import BaseASR, DummyASR, FileASR, ZipformerASR
 from .config import AppConfig
 from .llm import BaseAgent, DummyAgent, QwenAgent
 from .pipeline import LifeMatePipeline
@@ -36,11 +36,51 @@ def _checkpoint_path(
     return ""
 
 
+def _option_bool(value: Any, default: bool = True) -> bool:
+    """Parse a boolean-like YAML option without importing the config helper."""
+
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"true", "yes", "on", "1"}:
+            return True
+        if lowered in {"false", "no", "off", "0", ""}:
+            return False
+    return bool(value)
+
+
+def _build_zipformer(config: AppConfig, options: dict[str, Any]) -> ZipformerASR:
+    """Build a lazy ZipFormer plug-in from the current ASR config."""
+
+    model_path = _checkpoint_path(
+        config.asr.model_path, config.asr.repo_id, "asr"
+    )
+    # Keep bpe_path relative: the plug-in tries tanlm/ first, then the
+    # checkpoint directory (so both "checkpoints/..." and "bpe.model" work).
+    bpe_path = options.pop("bpe_path", None)
+    return ZipformerASR(
+        model_path=model_path,
+        repo_id=config.asr.repo_id,
+        revision=config.asr.revision,
+        local_files_only=config.asr.local_files_only,
+        device=config.asr.device,
+        sample_rate=config.asr.sample_rate,
+        language=config.asr.language,
+        bpe_path=bpe_path,
+        hf_home=config.runtime.hf_home,
+        **options,
+    )
+
+
 def build_asr(config: AppConfig, dry_run: bool = False) -> BaseASR:
     """Create the configured ASR plug-in.
 
     ``dry_run=True`` forces :class:`DummyASR`, regardless of the YAML value.
-    Relative ``model_path`` / ``bpe_path`` values are resolved from ``tanlm/``.
+    Relative ``model_path`` / ``bpe_path`` / ``transcribe_path`` values are
+    resolved from ``tanlm/``.
     """
 
     name = "dummy" if dry_run else config.asr.name
@@ -51,27 +91,45 @@ def build_asr(config: AppConfig, dry_run: bool = False) -> BaseASR:
         return DummyASR(transcript=transcript)
 
     if name in {"zipformer", "zipformer_asr"}:
-        model_path = _checkpoint_path(
-            config.asr.model_path, config.asr.repo_id, "asr"
+        return _build_zipformer(config, options)
+
+    if name in {"file", "file_asr"}:
+        transcribe_path = config.asr.transcribe_path.strip()
+        if not transcribe_path:
+            raise ValueError(
+                "'asr.transcribe_path' is required when 'asr.name' is 'file'"
+            )
+
+        fallback_name = str(options.pop("fallback", "") or "").strip().lower()
+        fallback_on_missing = _option_bool(
+            options.pop("fallback_on_missing", True), default=True
         )
-        # Keep bpe_path relative: the plug-in tries tanlm/ first, then the
-        # checkpoint directory (so both "checkpoints/..." and "bpe.model" work).
-        bpe_path = options.pop("bpe_path", None)
-        return ZipformerASR(
-            model_path=model_path,
-            repo_id=config.asr.repo_id,
-            revision=config.asr.revision,
-            local_files_only=config.asr.local_files_only,
-            device=config.asr.device,
-            sample_rate=config.asr.sample_rate,
-            language=config.asr.language,
-            bpe_path=bpe_path,
-            hf_home=config.runtime.hf_home,
+        fallback: BaseASR | None = None
+        if fallback_name in {
+            "zipformer",
+            "zipformer_asr",
+            "true",
+            "yes",
+            "on",
+            "1",
+        }:
+            # Build a lazy fallback: weights are only loaded if a lookup misses.
+            fallback = _build_zipformer(config, dict(options))
+        elif fallback_name not in {"", "none", "false", "no", "off", "0"}:
+            raise ValueError(
+                f"Unknown FileASR fallback {fallback_name!r}; "
+                "expected 'zipformer' or empty"
+            )
+
+        return FileASR(
+            transcribe_path,
+            fallback=fallback,
+            fallback_on_missing=fallback_on_missing,
             **options,
         )
 
     raise ValueError(
-        f"Unknown ASR plug-in {name!r}; expected one of: dummy, zipformer"
+        f"Unknown ASR plug-in {name!r}; expected one of: dummy, zipformer, file"
     )
 
 
@@ -112,6 +170,7 @@ def build_agent(
         )
         return QwenAgent(
             model_path=model_path,
+            adapter_path=config.llm.adapter_path,
             repo_id=config.llm.repo_id,
             revision=config.llm.revision,
             local_files_only=config.llm.local_files_only,

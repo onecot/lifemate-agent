@@ -34,6 +34,8 @@ class ASRConfig:
 
     name: str = "dummy"
     model_path: str = ""
+    #: Optional JSONL transcript cache used by ``asr.name: file``.
+    transcribe_path: str = ""
     repo_id: str = ""
     revision: str = ""
     local_files_only: bool = False
@@ -49,6 +51,8 @@ class LLMConfig:
 
     name: str = "dummy"
     model_path: str = ""
+    #: Optional PEFT/LoRA adapter directory applied on top of ``model_path``.
+    adapter_path: str = ""
     repo_id: str = ""
     revision: str = ""
     local_files_only: bool = False
@@ -180,6 +184,7 @@ def load_config(path: str | Path) -> AppConfig:
     asr = ASRConfig(
         name=_string(asr_raw, "name", "dummy").strip().lower(),
         model_path=_string(asr_raw, "model_path", ""),
+        transcribe_path=_string(asr_raw, "transcribe_path", ""),
         repo_id=_string(asr_raw, "repo_id", ""),
         revision=_string(asr_raw, "revision", ""),
         local_files_only=_boolean(asr_raw, "local_files_only", False),
@@ -191,6 +196,7 @@ def load_config(path: str | Path) -> AppConfig:
     llm = LLMConfig(
         name=_string(llm_raw, "name", "dummy").strip().lower(),
         model_path=_string(llm_raw, "model_path", ""),
+        adapter_path=_string(llm_raw, "adapter_path", ""),
         repo_id=_string(llm_raw, "repo_id", ""),
         revision=_string(llm_raw, "revision", ""),
         local_files_only=_boolean(llm_raw, "local_files_only", False),
@@ -218,6 +224,10 @@ def load_config(path: str | Path) -> AppConfig:
 
     if asr.sample_rate <= 0:
         raise ConfigError("'asr.sample_rate' must be positive")
+    if asr.name == "file" and not asr.transcribe_path:
+        raise ConfigError(
+            "'asr.transcribe_path' is required when 'asr.name' is 'file'"
+        )
     if llm.max_turns < 1:
         raise ConfigError("'llm.max_turns' must be at least 1")
     if llm.temperature < 0:

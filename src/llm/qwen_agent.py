@@ -139,6 +139,8 @@ class QwenAgent(BaseAgent):
     Args:
         model_path: Local checkpoint directory, or a Hugging Face repo id.
             Relative paths are resolved from ``tanlm/``.
+        adapter_path: Optional PEFT/LoRA adapter directory applied on top of
+            ``model_path``.  Useful for team SFT adapters.
         repo_id: Optional Hub repository used when ``model_path`` is missing or
             incomplete.
         revision: Hub branch/tag/commit.
@@ -164,6 +166,8 @@ class QwenAgent(BaseAgent):
         trust_remote_code: Forwarded to ``from_pretrained``.
         enable_thinking: Forwarded to the chat template when not ``None``
             (Qwen3-style models).
+        merge_adapter: Merge the LoRA adapter into the base weights after load
+            (faster inference, more peak memory).
         **options: Extra generation options (``top_p``, ``repetition_penalty``).
 
     Raises:
@@ -175,6 +179,7 @@ class QwenAgent(BaseAgent):
         self,
         model_path: str = "",
         *,
+        adapter_path: str = "",
         repo_id: str = "",
         revision: str = "",
         local_files_only: bool = False,
@@ -194,6 +199,7 @@ class QwenAgent(BaseAgent):
         device_map: str | Mapping[str, Any] | None = None,
         trust_remote_code: bool = True,
         enable_thinking: bool | None = None,
+        merge_adapter: bool = False,
         **options: Any,
     ) -> None:
         # Accept a Hub repo id directly in ``model_path``.
@@ -209,6 +215,7 @@ class QwenAgent(BaseAgent):
             raise ValueError("max_turns must be at least 1")
 
         self.model_path = model_path
+        self.adapter_path = adapter_path
         self.repo_id = repo_id
         self.revision = revision
         self.local_files_only = local_files_only
@@ -228,6 +235,7 @@ class QwenAgent(BaseAgent):
         self.device_map = device_map
         self.trust_remote_code = trust_remote_code
         self.enable_thinking = enable_thinking
+        self.merge_adapter = merge_adapter
         self.options = options
 
         self._model: Any = None
@@ -264,6 +272,18 @@ class QwenAgent(BaseAgent):
             hf_home=self.hf_home,
         )
         return self._resolved_path
+
+    def _resolve_adapter_path(self) -> Path | None:
+        """Locate an optional PEFT/LoRA adapter directory."""
+
+        if not self.adapter_path:
+            return None
+        path = resolve_project_path(self.adapter_path)
+        if not (path / "adapter_config.json").is_file():
+            raise FileNotFoundError(
+                f"PEFT adapter config not found: {path / 'adapter_config.json'}"
+            )
+        return path
 
     def _select_dtype(self, torch: Any, device: str) -> Any:
         """Map the configured dtype to a concrete torch dtype."""
@@ -368,6 +388,23 @@ class QwenAgent(BaseAgent):
                     model.to("cpu")
                 else:
                     raise
+
+        adapter_path = self._resolve_adapter_path()
+        if adapter_path is not None:
+            try:
+                from peft import PeftModel  # type: ignore[import-not-found]
+            except ImportError as exc:  # pragma: no cover - environment dependent
+                raise RuntimeError(
+                    "Loading a PEFT/LoRA adapter requires `peft`. "
+                    "Install it with `pip install peft`."
+                ) from exc
+            model = PeftModel.from_pretrained(
+                model,
+                str(adapter_path),
+                is_trainable=False,
+            )
+            if self.merge_adapter:
+                model = model.merge_and_unload()
 
         model.eval()
         self._model = model

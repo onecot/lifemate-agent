@@ -23,10 +23,18 @@ Examples::
 from __future__ import annotations
 
 import argparse
+import statistics
 import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Sequence
+
+# Optional: tqdm is available in the real inference environment.  The tiny
+# dry-run venv does not ship it, so keep infer.py importable there.
+try:  # pragma: no cover - depends on environment
+    from tqdm import tqdm as _tqdm
+except ImportError:  # pragma: no cover
+    _tqdm = None
 
 # The dataset package lives outside tanlm/ and must stay read-only.  This flag
 # prevents Python from creating __pycache__ directories next to zaic_tools.
@@ -119,6 +127,18 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Stop on the first per-sample exception instead of writing a fallback line",
     )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Print per-sample ASR/LLM/total latency, transcript and executed tool calls",
+    )
+    parser.add_argument(
+        "--latency-warn",
+        type=float,
+        default=25.0,
+        help="Warn when a sample's total latency is >= this many seconds (default: 25)",
+    )
     return parser.parse_args(argv)
 
 
@@ -151,6 +171,68 @@ def _output_path(args: argparse.Namespace, config: AppConfig) -> Path:
     if args.dry_run:
         return PROJECT_ROOT / "outputs" / "submission_dry_run.jsonl"
     return resolve_path(config.runtime.output_path, PROJECT_ROOT)
+
+
+def _percentile(values: Sequence[float], quantile: float) -> float:
+    """Linear-interpolated percentile, safe for one or two samples."""
+
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    rank = (len(ordered) - 1) * (quantile / 100.0)
+    lower = int(rank)
+    upper = min(lower + 1, len(ordered) - 1)
+    fraction = rank - lower
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction
+
+
+def _verbose_line(result: Any) -> str:
+    """Format the requested one-line per-sample verbose log."""
+
+    call_names = ", ".join(str(call.get("name", "")) for call in result.tool_calls) or "(none)"
+    return (
+        f"[{result.sample_id}] - ASR Time (s): {result.asr_time:.3f} - "
+        f"Transcript: {result.transcript!r} - "
+        f"LLM Time (s): {result.llm_time:.3f} - "
+        f"Tool Calls Executed: {len(result.tool_calls)} [{call_names}] - "
+        f"Total Latency (s): {result.total_time:.3f}"
+    )
+
+
+def _print_latency_summary(
+    timings: Sequence[tuple[str, float, float, float]],
+    warn_threshold: float,
+) -> None:
+    """Print mean / median / p95 latency and slow-sample warnings."""
+
+    if not timings:
+        print("\nLatency summary: no successful samples.")
+        return
+
+    totals = [item[3] for item in timings]
+    asr_times = [item[1] for item in timings]
+    llm_times = [item[2] for item in timings]
+
+    print("\nLatency summary (seconds)")
+    print(f"  Samples:          {len(timings)}")
+    print(f"  Mean:             {statistics.mean(totals):.3f}")
+    print(f"  Median (p50):     {statistics.median(totals):.3f}")
+    print(f"  p95:              {_percentile(totals, 95):.3f}")
+    print(
+        f"  ASR mean / LLM mean: "
+        f"{statistics.mean(asr_times):.3f} / {statistics.mean(llm_times):.3f}"
+    )
+
+    slow = [(sample_id, total) for sample_id, _, _, total in timings if total >= warn_threshold]
+    if slow:
+        print(
+            f"  WARNING: {len(slow)} sample(s) reached >= {warn_threshold:.1f}s:",
+            file=sys.stderr,
+        )
+        for sample_id, total in slow:
+            print(f"    - {sample_id}: {total:.3f}s", file=sys.stderr)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -237,17 +319,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             "samples are processed sequentially so each keeps its own ToolEnv."
         )
 
+    if not (args.latency_warn > 0):
+        raise SystemExit("--latency-warn must be positive")
+
     records: list[dict[str, Any]] = []
     failures = 0
+    timings: list[tuple[str, float, float, float]] = []
 
-    for index, item in enumerate(items, start=1):
+    progress = (
+        _tqdm(
+            items,
+            total=len(items),
+            desc="LifeMate",
+            unit="sample",
+            dynamic_ncols=True,
+        )
+        if _tqdm is not None
+        else None
+    )
+    iterator = progress if progress is not None else items
+
+    for index, item in enumerate(iterator, start=1):
         sample_id = str(item.get("id", "")).strip()
         if not sample_id:
             raise ValueError(f"Sample #{index} has no 'id' field")
+        if progress is not None:
+            progress.set_description(f"LifeMate {sample_id}")
 
         # One independent session per sample, exactly as in the BTC template.
         env = ToolEnvFactory(split, sample_id, root=dataset_root)
         audio_path = split_root / str(item.get("audio") or "")
+        result: Any = None
 
         try:
             result = pipeline.run(item, audio_path, env)
@@ -257,6 +359,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "state_hash": result.state_hash,
             }
             status = f"{len(result.tool_calls)} tool call(s)"
+            timings.append(
+                (sample_id, result.asr_time, result.llm_time, result.total_time)
+            )
+            if args.verbose:
+                print(_verbose_line(result))
+            if result.total_time >= args.latency_warn:
+                print(
+                    f"WARNING: {sample_id} total latency "
+                    f"{result.total_time:.3f}s >= {args.latency_warn:.1f}s",
+                    file=sys.stderr,
+                )
         except Exception as exc:  # noqa: BLE001 - keep the batch alive by default
             failures += 1
             print(
@@ -274,10 +387,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             status = f"FAILED ({type(exc).__name__})"
 
         records.append(record)
-        print(f"[{index}/{len(items)}] {sample_id}: {status}")
+        if progress is not None:
+            postfix = f"{sample_id} | {status}"
+            if result is not None:
+                postfix += (
+                    f" | asr={result.asr_time:.2f}s"
+                    f" llm={result.llm_time:.2f}s"
+                    f" total={result.total_time:.2f}s"
+                )
+            progress.set_postfix_str(postfix)
+        elif not args.verbose:
+            print(f"[{index}/{len(items)}] {sample_id}: {status}")
+
+    if progress is not None:
+        progress.close()
 
     written = write_jsonl(output_path, records)
     print(f"\nWrote {written} line(s) to {output_path}")
+    _print_latency_summary(timings, args.latency_warn)
     if failures:
         print(f"{failures} sample(s) failed; inspect stderr.", file=sys.stderr)
         return 1

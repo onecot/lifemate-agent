@@ -10,22 +10,29 @@ thay thế bằng implementation thật mà không sửa `infer.py`.
 tanlm/
 ├── configs/
 │   ├── default.yaml          # dummy, chạy dry-run ngay
-│   └── experiment_real.yaml  # ZipFormer + Qwen2.5
+│   ├── experiment_real.yaml  # ZipFormer + Qwen2.5 base
+│   ├── exp_base_best_asr.yaml
+│   ├── exp_hienpd_sft.yaml
+│   ├── exp_duytk_sft.yaml
+│   ├── exp_nguyentl_sft.yaml
+│   └── exp_file_asr_nguyentl.yaml
 ├── checkpoints/              # weights thật (gitignored)
 │   ├── asr/
 │   └── llm/
 ├── .cache/huggingface/       # HF_HOME mặc định (gitignored)
 ├── scripts/
 │   ├── download_models.py    # tải weights vào checkpoints/
-│   └── check_models.py       # load thử ASR/LLM
+│   ├── check_models.py       # load thử ASR/LLM
+│   └── eval_local.py         # chấm State Hash / P-R-F1 trên train hoặc val
 ├── src/
 │   ├── types.py              # ToolEnv Protocol + type aliases
 │   ├── config.py             # YAML -> typed dataclasses
 │   ├── factory.py            # config -> ASR / Agent / Pipeline
 │   ├── pipeline.py           # LifeMatePipeline: ASR -> Agent -> tools
 │   ├── asr/
-│   │   ├── base.py           # BaseASR.transcribe(audio_path) -> str
+│   │   ├── base.py           # BaseASR.transcribe(audio_path, sample_id=None)
 │   │   ├── dummy.py          # DummyASR (dry-run)
+│   │   ├── file_asr.py       # FileASR: tra cứu transcribe*.jsonl
 │   │   └── zipformer_asr.py  # ZipFormer TorchScript + RNNT greedy
 │   ├── llm/
 │   │   ├── base.py           # BaseAgent.run(transcript, context, env) -> (calls, hash)
@@ -232,6 +239,75 @@ PYTHONDONTWRITEBYTECODE=1 $PY infer.py \
   --limit 1
 ```
 
+### 5. Progress bar, verbose và latency
+
+`infer.py` hiển thị progress bar `tqdm` (số sample/giây, ETA) và tự in thống kê
+latency khi kết thúc:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 $PY infer.py \
+  --config configs/experiment_real.yaml \
+  --limit 3 \
+  --verbose
+```
+
+- `--verbose` / `-v`: in từng sample gồm ASR time, transcript, LLM time,
+  tool calls đã gọi và total latency.
+- `--latency-warn 25`: cảnh báo các sample có total latency >= 25 giây
+  (mặc định 25).
+- Cuối run in Mean, Median (p50), p95 và ASR/LLM mean.
+- Sample đầu tiên có thể cao hơn vì bao gồm thời gian lazy-load ASR/LLM.
+- Nếu môi trường không có `tqdm`, script tự fallback về log `[i/N]`.
+
+### 6. Đánh giá local trên train/validation
+
+`scripts/eval_local.py` chấm theo công thức local của BTC:
+
+```bash
+# 1. Tạo submission trên train (hoặc validation có nhãn)
+PYTHONDONTWRITEBYTECODE=1 $PY infer.py \
+  --config configs/experiment_real.yaml \
+  --split train \
+  --limit 20 \
+  --output outputs/submission_train.jsonl
+
+# 2. Chấm
+PYTHONDONTWRITEBYTECODE=1 $PY scripts/eval_local.py \
+  --submission outputs/submission_train.jsonl \
+  --split train \
+  --show-errors 5 \
+  --out outputs/eval_local_summary.json
+```
+
+Các chỉ số:
+
+- State Hash Match Rate (%).
+- Tool-call Micro Precision / Recall / F1.
+- Official Mean Score / 100.
+- Out-of-scope Match Rate (gold rỗng -> prediction phải rỗng).
+- `sys.ask_missing_info` Match Rate.
+
+Mặc định script chỉ chấm các ID trùng giữa submission và labels và cảnh báo nếu
+thiếu/thừa; dùng `--strict` để bắt buộc submission phủ đủ toàn bộ labels.
+
+Lưu ý: `public_test` không có nhãn, nên chỉ chấm được trên `train` hoặc một
+split validation có `label.tool_calls`. Submission phải được sinh trên cùng
+split/ID với file nhãn.
+
+### 7. Checkpoint SFT của thành viên
+
+Các config so sánh weights đã tạo:
+
+- `configs/exp_base_best_asr.yaml`
+- `configs/exp_hienpd_sft.yaml`
+- `configs/exp_duytk_sft.yaml`
+- `configs/exp_nguyentl_sft.yaml`
+- `configs/exp_file_asr_nguyentl.yaml` (FileASR + nguyentl SFT)
+
+`QwenAgent` hỗ trợ thêm `llm.adapter_path` cho PEFT/LoRA. Kết quả quét weights,
+trạng thái quyền đọc và bảng so sánh nằm trong
+`reports/sft_weights_comparison.md`.
+
 ## Cấu hình
 
 `configs/experiment_real.yaml`:
@@ -240,10 +316,12 @@ PYTHONDONTWRITEBYTECODE=1 $PY infer.py \
 | --- | --- |
 | `asr.name` | `zipformer` |
 | `asr.model_path` | `checkpoints/asr/zipformer-150m-cr-ctc-rnnt-6000h` |
+| `asr.transcribe_path` | JSONL transcript cache cho `asr.name: file` (tuỳ chọn) |
 | `asr.repo_id` | `hynt/ZipFormer-150M-CR-CTC-RNNT-6000h` |
 | `asr.options.bpe_path` | `checkpoints/asr/.../bpe.model` |
 | `llm.name` | `qwen` |
 | `llm.model_path` | `checkpoints/llm/Qwen2.5-3B-Instruct` |
+| `llm.adapter_path` | thư mục PEFT/LoRA adapter (tuỳ chọn) |
 | `llm.repo_id` | `Qwen/Qwen2.5-3B-Instruct` |
 | `llm.device` | `auto`, `cpu`, `cuda:0`, ... |
 | `llm.max_turns` | số lượt tool tối đa |
@@ -269,7 +347,7 @@ PYTHONDONTWRITEBYTECODE=1 $PY infer.py \
 ### ASR
 
 1. Tạo class kế thừa `src.asr.base.BaseASR`.
-2. Implement `transcribe(self, audio_path: str) -> str`.
+2. Implement `transcribe(self, audio_path: str, sample_id: str | None = None) -> str`.
 3. Thêm nhánh vào `build_asr()` trong `src/factory.py`.
 
 ### Agent
