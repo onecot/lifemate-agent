@@ -26,6 +26,7 @@ Every clip path is also indexed so history clips can be looked up explicitly.
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -189,6 +190,14 @@ class FileASR(BaseASR):
             return text
 
         if self.fallback is not None and self.fallback_on_missing:
+            warnings.warn(
+                "FileASR: no transcript for "
+                f"audio_path={audio_path!r}, sample_id={sample_id!r} in "
+                f"{self.transcribe_path!r}; using "
+                f"{type(self.fallback).__name__} fallback.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
             return self.fallback.transcribe(audio_path, sample_id=sample_id)
 
         known = ", ".join(list(self._by_id)[:5])
