@@ -25,16 +25,10 @@ from __future__ import annotations
 import argparse
 import statistics
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Sequence
-
-# Optional: tqdm is available in the real inference environment.  The tiny
-# dry-run venv does not ship it, so keep infer.py importable there.
-try:  # pragma: no cover - depends on environment
-    from tqdm import tqdm as _tqdm
-except ImportError:  # pragma: no cover
-    _tqdm = None
 
 # The dataset package lives outside tanlm/ and must stay read-only.  This flag
 # prevents Python from creating __pycache__ directories next to zaic_tools.
@@ -53,6 +47,13 @@ from src.utils.io import read_json, read_jsonl, resolve_path, write_jsonl  # noq
 from src.utils.paths import (  # noqa: E402
     CHECKPOINTS_DIR,
     configure_hf_environment,
+)
+from src.utils.progress import (  # noqa: E402
+    ProgressReporter,
+    format_duration,
+    gpu_status,
+    log_block,
+    log_summary,
 )
 
 __all__ = ["main", "parse_args"]
@@ -244,11 +245,47 @@ def _print_latency_summary(
             print(f"    - {sample_id}: {total:.3f}s", file=sys.stderr)
 
 
+def _print_summary_block(
+    *,
+    records: Sequence[dict[str, Any]],
+    timings: Sequence[tuple[str, float, float, float]],
+    failures: int,
+    elapsed: float,
+    output_path: Path,
+) -> None:
+    """Print the end-of-run summary (total time, throughput, latencies)."""
+
+    totals = [item[3] for item in timings]
+    rows: list[tuple[str, str]] = [
+        ("Samples written", f"{len(records)}"),
+        ("Failed", f"{failures}"),
+        ("Total time", format_duration(elapsed)),
+    ]
+    if elapsed > 0 and records:
+        rows.append(("Throughput", f"{len(records) / elapsed:.2f} samples/s"))
+    if totals:
+        rows.extend(
+            [
+                ("Latency p50", f"{statistics.median(totals):.3f}s"),
+                ("Latency mean", f"{statistics.mean(totals):.3f}s"),
+                ("Latency p95", f"{_percentile(totals, 95):.3f}s"),
+                ("Latency max", f"{max(totals):.3f}s"),
+            ]
+        )
+    rows.append(("Output", str(output_path)))
+    log_summary(None, "Inference summary", rows)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run inference and return a process exit code."""
 
     args = parse_args(argv)
     config = load_config(_resolve_config_path(args.config))
+
+    try:  # line-buffered logs even when stdout is redirected to a file
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):  # pragma: no cover - exotic stdout
+        pass
 
     if args.hf_home is not None:
         config = replace(
@@ -322,12 +359,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"Cannot import zaic_tools from {split_root}: {exc}"
         ) from exc
 
-    print(
-        f"LifeMate | split={split} | samples={len(items)} | dry_run={args.dry_run}\n"
-        f"ASR={type(pipeline.asr).__name__} | "
-        f"Agent={type(pipeline.agent).__name__} | "
-        f"dataset_root={dataset_root}\n"
-        f"HF_HOME={hf_home} | checkpoints={CHECKPOINTS_DIR}"
+    log_block(
+        None,
+        f"LifeMate inference | {time.strftime('%Y-%m-%d %H:%M:%S')}",
+        [
+            ("split", split),
+            ("samples", len(items)),
+            ("dry_run", args.dry_run),
+            ("ASR", type(pipeline.asr).__name__),
+            ("Agent", type(pipeline.agent).__name__),
+            ("device", gpu_status(config.asr.device)),
+            ("dataset", dataset_root),
+            ("output", output_path),
+            ("HF_HOME", hf_home),
+            ("checkpoints", CHECKPOINTS_DIR),
+        ],
     )
     if config.runtime.batch_size != 1:
         print(
@@ -358,25 +404,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     failures = 0
     timings: list[tuple[str, float, float, float]] = []
 
-    progress = (
-        _tqdm(
-            items,
-            total=len(items),
-            desc="LifeMate",
-            unit="sample",
-            dynamic_ncols=True,
-        )
-        if _tqdm is not None
-        else None
+    progress = ProgressReporter(
+        items,
+        total=len(items),
+        desc=f"LifeMate[{split}]",
+        unit="sample",
+        # One status line for very small runs, ~20 updates for a full run.
+        log_every=max(1, min(50, len(items) // 20)),
     )
-    iterator = progress if progress is not None else items
+    rate_started = time.perf_counter()
 
-    for index, item in enumerate(iterator, start=1):
+    for index, item in enumerate(progress, start=1):
         sample_id = str(item.get("id", "")).strip()
         if not sample_id:
             raise ValueError(f"Sample #{index} has no 'id' field")
-        if progress is not None:
-            progress.set_description(f"LifeMate {sample_id}")
+        progress.set_description(f"LifeMate[{split}] {sample_id}")
 
         # One independent session per sample, exactly as in the BTC template.
         env = ToolEnvFactory(split, sample_id, root=dataset_root)
@@ -419,20 +461,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             status = f"FAILED ({type(exc).__name__})"
 
         records.append(record)
-        if progress is not None:
-            postfix = f"{sample_id} | {status}"
-            if result is not None:
-                postfix += (
-                    f" | asr={result.asr_time:.2f}s"
-                    f" llm={result.llm_time:.2f}s"
-                    f" total={result.total_time:.2f}s"
-                )
-            progress.set_postfix_str(postfix)
-        elif not args.verbose:
-            print(f"[{index}/{len(items)}] {sample_id}: {status}")
+        postfix = f"{sample_id} | {status}"
+        if result is not None:
+            postfix += (
+                f" | asr={result.asr_time:.2f}s"
+                f" llm={result.llm_time:.2f}s"
+                f" total={result.total_time:.2f}s"
+            )
+        if timings:
+            totals_so_far = [item[3] for item in timings]
+            postfix += (
+                f" | p50={statistics.median(totals_so_far):.2f}s"
+                f" mean={statistics.mean(totals_so_far):.2f}s"
+            )
+        progress.set_postfix_str(postfix)
 
-    if progress is not None:
-        progress.close()
+    progress.close()
+    total_elapsed = time.perf_counter() - rate_started
 
     written = write_jsonl(output_path, records)
     print(f"\nWrote {written} line(s) to {output_path}")
@@ -443,6 +488,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"ASR transcript misses: {asr_misses} "
             "(fallback used or sample failed)"
         )
+    _print_summary_block(
+        records=records,
+        timings=timings,
+        failures=failures,
+        elapsed=total_elapsed,
+        output_path=output_path,
+    )
     if failures:
         print(f"{failures} sample(s) failed; inspect stderr.", file=sys.stderr)
         return 1

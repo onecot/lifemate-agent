@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 import unicodedata
 from collections import Counter
 from pathlib import Path
@@ -46,6 +47,16 @@ from typing import Any, Mapping, Sequence
 sys.dont_write_bytecode = True
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from src.utils.progress import (  # noqa: E402
+    ProgressReporter,
+    format_duration,
+    get_logger,
+    log_block,
+    log_summary,
+)
 DEFAULT_DATASET_ROOT = PROJECT_ROOT.parent / "Dataset"
 if not DEFAULT_DATASET_ROOT.is_dir():
     DEFAULT_DATASET_ROOT = PROJECT_ROOT / "Dataset"
@@ -467,6 +478,11 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
 
+    try:  # line-buffered logs even when stdout is redirected to a file
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):  # pragma: no cover - exotic stdout
+        pass
+
     dataset_root = args.dataset_root.expanduser().resolve()
     split_root = dataset_root / args.split
     labels_path = (
@@ -530,6 +546,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     catalog = load_catalog(catalog_path)
     fuzzy_map = fuzzy_arguments(catalog)
 
+    logger = get_logger("eval_local")
+    started = time.perf_counter()
+    log_block(
+        logger,
+        f"LifeMate local evaluation | {time.strftime('%Y-%m-%d %H:%M:%S')}",
+        [
+            ("submission", submission_path),
+            ("labels", labels_path),
+            ("split", f"{args.split} ({len(sample_ids)} overlapping sample(s))"),
+            ("catalog", catalog_path),
+            ("missing/extra", f"{len(missing)} / {len(extra)}"),
+        ],
+    )
+
     # Keep Dataset/ read-only and import the split's official simulator.
     if str(split_root) not in sys.path:
         sys.path.insert(0, str(split_root))
@@ -542,7 +572,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     records: list[dict[str, Any]] = []
     replay_errors = 0
-    for sample_id in sample_ids:
+    replay = ProgressReporter(
+        sample_ids,
+        total=len(sample_ids),
+        desc="replay",
+        logger=logger,
+        log_every=max(1, min(50, len(sample_ids) // 20)),
+        unit="sample",
+    )
+    for sample_id in replay:
         # One malformed label/prediction must not abort the whole evaluation.
         try:
             record = _score_one(
@@ -563,6 +601,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             record = _failed_record(sample_id, predictions[sample_id], exc)
         records.append(record)
+        replay.set_postfix_str(
+            f"{sample_id} | score={record['score']:.3f} "
+            f"hash={'Y' if record['hash_match'] else 'N'} "
+            f"calls={len(record.get('pred_calls') or [])}"
+        )
 
     n = len(records)
     state_matches = sum(1 for record in records if record["hash_match"])
@@ -592,6 +635,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     empty_rate = 100.0 * empty_correct / len(empty) if empty else None
     ask_rate = 100.0 * ask_matched / len(ask) if ask else None
+
+    replay.close()
+    elapsed = time.perf_counter() - started
 
     print("\n" + "=" * 76)
     print("LifeMate local evaluation")
@@ -713,6 +759,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(f"\nReport: {args.out}")
 
+    log_summary(
+        logger,
+        "Evaluation summary",
+        [
+            ("Samples", n),
+            ("State hash match", f"{state_rate:.2f}%"),
+            ("Official mean score", f"{mean_score:.2f} / 100"),
+            ("Tool F1", f"{f1 * 100:.2f}%"),
+            ("Replay errors", replay_errors),
+            ("Total time", format_duration(elapsed)),
+            ("Throughput", f"{n / max(elapsed, 1e-9):.2f} samples/s"),
+            ("Report", str(args.out) if args.out is not None else "-"),
+        ],
+    )
     return 0
 
 

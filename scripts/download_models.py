@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from pathlib import Path
 from typing import Sequence
 
@@ -38,6 +39,16 @@ from src.utils.paths import (  # noqa: E402
     configure_hf_environment,
     resolve_project_path,
 )
+from src.utils.progress import (  # noqa: E402
+    format_duration,
+    get_logger,
+    log_block,
+    log_summary,
+    quiet_hf_progress,
+)
+
+# Redirected ``nohup`` logs must not fill up with ``\r`` download bars.
+quiet_hf_progress()
 
 ASR_REQUIRED = ("jit_script.pt", "bpe.model")
 LLM_REQUIRED = ("config.json", "tokenizer_config.json")
@@ -171,14 +182,30 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    try:  # keep tail -f order sane when stdout is redirected
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):  # pragma: no cover
+        pass
     config: AppConfig = load_config(_resolve_config(args.config))
     hf_home = configure_hf_environment(
         args.hf_home or config.runtime.hf_home,
         force=True,
     )
 
-    print(f"HF_HOME={hf_home}")
-    print(f"CHECKPOINTS_DIR={CHECKPOINTS_DIR}")
+    logger = get_logger("download_models")
+    started = time.perf_counter()
+    log_block(
+        logger,
+        f"LifeMate model download | {time.strftime('%Y-%m-%d %H:%M:%S')}",
+        [
+            ("config", _resolve_config(args.config)),
+            ("only", args.only),
+            ("dry_run", args.dry_run),
+            ("local_only", args.local_only),
+            ("HF_HOME", hf_home),
+            ("CHECKPOINTS_DIR", CHECKPOINTS_DIR),
+        ],
+    )
 
     results: dict[str, bool] = {}
     if args.only in {"all", "asr"}:
@@ -210,15 +237,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             hf_home=str(hf_home),
         )
 
+    elapsed = format_duration(time.perf_counter() - started)
+
     if args.dry_run:
-        print("\nDry run complete; nothing was downloaded.")
+        log_summary(
+            logger,
+            "Download plan (dry-run)",
+            [("targets", ", ".join(results) or "none"), ("elapsed", elapsed)],
+        )
         return 0
 
     failed = [name for name, ok in results.items() if not ok]
+    log_summary(
+        logger,
+        "Download summary",
+        [
+            ("ready", ", ".join(name for name, ok in results.items() if ok) or "none"),
+            ("failed", ", ".join(failed) or "none"),
+            ("elapsed", elapsed),
+        ],
+    )
     if failed:
-        print(f"\nIncomplete checkpoints: {', '.join(failed)}", file=sys.stderr)
         return 1
-    print("\nAll requested checkpoints are ready.")
     return 0
 
 

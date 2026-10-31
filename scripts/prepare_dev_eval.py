@@ -29,6 +29,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 TANLM = Path(__file__).resolve().parents[1]
@@ -42,6 +43,14 @@ if str(TANLM) not in sys.path:
     sys.path.insert(0, str(TANLM))
 
 from train.qwen35_format import num_norm  # noqa: E402
+from src.utils.progress import (  # noqa: E402
+    ProgressBar,
+    ProgressReporter,
+    format_duration,
+    get_logger,
+    log_block,
+    log_summary,
+)
 
 
 def _read_jsonl(path: Path) -> list[dict]:
@@ -85,23 +94,54 @@ def _symlink(target: Path, link: Path) -> None:
 
 
 def main() -> int:
+    logger = get_logger("prepare_dev_eval")
+    started = time.perf_counter()
     if not DEV_SOURCE.is_file():
         raise SystemExit(f"Dev file not found: {DEV_SOURCE}")
 
     items = _read_jsonl(DEV_SOURCE)
+    log_block(
+        logger,
+        f"LifeMate dev harness | {time.strftime('%Y-%m-%d %H:%M:%S')}",
+        [
+            ("source", DEV_SOURCE),
+            ("samples", len(items)),
+            ("output", OUT_SPLIT),
+            ("transcripts", TRANSCRIBE),
+            ("dataset", DATASET),
+        ],
+    )
     OUT_SPLIT.mkdir(parents=True, exist_ok=True)
 
-    _symlink(DATASET / "train" / "zaic_tools", OUT_SPLIT / "zaic_tools")
-    _symlink(DATASET / "train" / "train_environment", OUT_SPLIT / "dev_environment")
-    _symlink(DATASET / "train" / "audio", OUT_SPLIT / "audio")
-    _symlink(
-        DATASET / "train" / "train_tools_catalog.json",
-        OUT_SPLIT / "dev_tools_catalog.json",
+    links = [
+        (DATASET / "train" / "zaic_tools", OUT_SPLIT / "zaic_tools"),
+        (DATASET / "train" / "train_environment", OUT_SPLIT / "dev_environment"),
+        (DATASET / "train" / "audio", OUT_SPLIT / "audio"),
+        (
+            DATASET / "train" / "train_tools_catalog.json",
+            OUT_SPLIT / "dev_tools_catalog.json",
+        ),
+    ]
+    link_bar = ProgressBar(
+        total=len(links), desc="symlinks", logger=logger, log_every=1, unit="link"
     )
+    for target, link in links:
+        _symlink(target, link)
+        link_bar.set_postfix_str(str(link.name))
+        link_bar.update(1)
+    link_bar.close()
 
     prepared = []
     records = []
-    for item in items:
+    progress = ProgressReporter(
+        items,
+        total=len(items),
+        desc="prepare",
+        logger=logger,
+        log_every=50,
+        unit="sample",
+    )
+    for item in progress:
         copied = dict(item)
         history = []
         for turn in item.get("history") or []:
@@ -121,6 +161,7 @@ def main() -> int:
                 clips.append(str(turn["audio"]))
                 texts.append(str(turn.get("audio_text") or ""))
         records.append({"id": copied["id"], "clips": clips, "text": texts})
+        progress.set_postfix_str(f"{copied['id']} | clips={len(clips)}")
 
     with (OUT_SPLIT / "dev.jsonl").open("w", encoding="utf-8") as out:
         for item in prepared:
@@ -130,10 +171,20 @@ def main() -> int:
         for record in records:
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
 
-    print(f"dev samples : {len(prepared)}")
-    print(f"dev clips   : {sum(len(record['clips']) for record in records)}")
-    print(f"split root  : {OUT_SPLIT}")
-    print(f"transcripts : {TRANSCRIBE}")
+    elapsed = time.perf_counter() - started
+    total_clips = sum(len(record["clips"]) for record in records)
+    log_summary(
+        logger,
+        "Dev harness summary",
+        [
+            ("Samples", len(prepared)),
+            ("Clips indexed", total_clips),
+            ("Split root", OUT_SPLIT),
+            ("Transcripts", TRANSCRIBE),
+            ("Total time", format_duration(elapsed)),
+            ("Throughput", f"{len(prepared) / max(elapsed, 1e-9):.0f} samples/s"),
+        ],
+    )
     return 0
 
 

@@ -50,11 +50,22 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(_TANLM))
 from qwen35_format import (  # noqa: E402
     DEV_APPS,
     dev_ids,
     encode,
     load_jsonl,
+)
+from src.utils.progress import (  # noqa: E402
+    ProgressReporter,
+    disable_transformers_progress,
+    format_duration,
+    get_logger,
+    gpu_status,
+    log_block,
+    log_summary,
+    quiet_hf_progress,
 )
 
 
@@ -239,23 +250,32 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     log_path = out / "train.log"
 
-    def say(message: str) -> None:
-        print(message, flush=True)
-        with open(log_path, "a", encoding="utf-8") as handle:
-            handle.write(message + "\n")
+    logger = get_logger("sft_qwen35", log_file=str(log_path))
 
-    say("=" * 78)
-    say(f"LifeMate SFT Qwen3.5-4B | {time.strftime('%Y-%m-%d %H:%M:%S')}")
-    say(f"model     : {args.model}")
-    say(f"data      : {args.data_dir}")
-    say(f"output    : {out}")
-    say(
-        f"lora      : r={args.rank} alpha={args.lora_alpha} dropout={args.lora_dropout} "
-        f"all-linear | bf16={args.bf16} 4bit={args.load_in_4bit}"
-    )
-    say(
-        f"optim     : epochs={args.epochs} lr={args.lr} batch={args.batch_size} "
-        f"accum={args.grad_accum} max_len={args.max_seq_length}"
+    def say(message: str) -> None:
+        logger.info(message)
+
+    log_block(
+        logger,
+        f"LifeMate SFT Qwen3.5-4B | {time.strftime('%Y-%m-%d %H:%M:%S')}",
+        [
+            ("model", args.model),
+            ("data", args.data_dir),
+            ("output", out),
+            ("log", log_path),
+            (
+                "lora",
+                f"r={args.rank} alpha={args.lora_alpha} "
+                f"dropout={args.lora_dropout} all-linear",
+            ),
+            ("precision", f"bf16={args.bf16} 4bit={args.load_in_4bit}"),
+            (
+                "optim",
+                f"epochs={args.epochs} lr={args.lr} batch={args.batch_size} "
+                f"accum={args.grad_accum} max_len={args.max_seq_length}",
+            ),
+            ("device", gpu_status(args.device)),
+        ],
     )
 
     train_path = args.data_dir / "train" / "train.jsonl"
@@ -288,7 +308,11 @@ def main() -> int:
     )
 
     # Tokenizer first: encoding is independent of the model weights.
+    quiet_hf_progress()
+    say("loading   : tokenizer (first run imports transformers)")
     from transformers import AutoTokenizer
+
+    disable_transformers_progress()
 
     tokenizer = AutoTokenizer.from_pretrained(
         args.model, trust_remote_code=True, local_files_only=True
@@ -300,7 +324,15 @@ def main() -> int:
     rows: list[dict[str, Any]] = []
     skipped = 0
     started = time.perf_counter()
-    for index, item in enumerate(train_items, start=1):
+    tokenize = ProgressReporter(
+        train_items,
+        total=len(train_items),
+        desc="tokenize",
+        logger=logger,
+        log_every=100,
+        unit="sample",
+    )
+    for item in tokenize:
         try:
             encoded = encode(
                 tokenizer,
@@ -310,14 +342,15 @@ def main() -> int:
             )
         except Exception as exc:  # keep one bad sample from killing a 4-hour run
             skipped += 1
-            say(f"SKIP {item.get('id')}: {type(exc).__name__}: {exc}")
+            logger.warning("SKIP %s: %s: %s", item.get("id"), type(exc).__name__, exc)
+            tokenize.set_postfix_str(f"kept={len(rows)} skipped={skipped}")
             continue
         if encoded is None:
             skipped += 1
+            tokenize.set_postfix_str(f"kept={len(rows)} skipped={skipped}")
             continue
         rows.append(encoded)
-        if index % 100 == 0:
-            say(f"encoded   : {index}/{len(train_items)} | kept={len(rows)} skipped={skipped}")
+        tokenize.set_postfix_str(f"kept={len(rows)} skipped={skipped}")
 
     if not rows:
         raise RuntimeError("no usable training rows after tokenisation")
@@ -427,8 +460,10 @@ def main() -> int:
     order_rng = random.Random(args.seed)
     step = done_steps
     started = time.perf_counter()
-    running_loss = 0.0
-    running_count = 0
+    smooth_loss = 0.0
+    tokens_seen = 0
+    peak_vram = 0.0
+    epoch_means: list[float] = []
     stop = False
     last_epoch = args.resume - 1
 
@@ -438,67 +473,94 @@ def main() -> int:
         order_rng.shuffle(order)
         epoch_loss = 0.0
         epoch_count = 0
+        chunk_starts = list(range(0, len(order), args.grad_accum))
 
-        for start in range(0, len(order), args.grad_accum):
-            chunk = order[start : start + args.grad_accum]
-            chunk_loss = 0.0
-            for index in chunk:
-                batch = collator([dataset[index]])
-                positions = batch["logits_to_keep"].to(args.device)
-                if positions.numel() == 0:
-                    continue
-                labels = batch["labels"].to(args.device)
-                try:
-                    logits = model(
-                        input_ids=batch["input_ids"].to(args.device),
-                        attention_mask=batch["attention_mask"].to(args.device),
-                        logits_to_keep=positions,
-                    ).logits[0]
-                except torch.cuda.OutOfMemoryError:
-                    say(
-                        "OOM during forward. Retry with --load-in-4bit, a smaller "
-                        "--max-seq-length, or a free GPU."
-                    )
-                    raise
-                target = labels[0, positions + 1]
-                loss = F.cross_entropy(logits.float(), target)
-                (loss / len(chunk)).backward()
-                chunk_loss += float(loss.detach())
-                epoch_count += 1
-                running_count += 1
+        progress = ProgressReporter(
+            chunk_starts,
+            total=len(chunk_starts),
+            desc=f"epoch {epoch + 1}/{args.epochs}",
+            logger=logger,
+            log_every=10,
+            unit="step",
+        )
+        try:
+            for start in progress:
+                chunk = order[start : start + args.grad_accum]
+                chunk_loss = 0.0
+                chunk_tokens = 0
+                for index in chunk:
+                    batch = collator([dataset[index]])
+                    positions = batch["logits_to_keep"].to(args.device)
+                    if positions.numel() == 0:
+                        continue
+                    labels = batch["labels"].to(args.device)
+                    try:
+                        logits = model(
+                            input_ids=batch["input_ids"].to(args.device),
+                            attention_mask=batch["attention_mask"].to(args.device),
+                            logits_to_keep=positions,
+                        ).logits[0]
+                    except torch.cuda.OutOfMemoryError:
+                        say(
+                            "OOM during forward. Retry with --load-in-4bit, a smaller "
+                            "--max-seq-length, or a free GPU."
+                        )
+                        raise
+                    target = labels[0, positions + 1]
+                    loss = F.cross_entropy(logits.float(), target)
+                    (loss / len(chunk)).backward()
+                    chunk_loss += float(loss.detach())
+                    chunk_tokens += int(rows[index].get("n_tokens", 0))
+                    epoch_count += 1
 
-            torch.nn.utils.clip_grad_norm_(parameters, 1.0)
-            optimizer.step()
-            scheduler.step()
-            optimizer.zero_grad(set_to_none=True)
-            step += 1
-            epoch_loss += chunk_loss
-            running_loss += chunk_loss
+                torch.nn.utils.clip_grad_norm_(parameters, 1.0)
+                optimizer.step()
+                scheduler.step()
+                optimizer.zero_grad(set_to_none=True)
+                step += 1
+                epoch_loss += chunk_loss
+                tokens_seen += chunk_tokens
 
-            if step % 10 == 0:
-                peak = (
-                    f"peak {torch.cuda.max_memory_allocated() / 2**30:.1f} GB"
+                current_loss = chunk_loss / max(len(chunk), 1)
+                smooth_loss = (
+                    current_loss
+                    if smooth_loss == 0.0
+                    else 0.9 * smooth_loss + 0.1 * current_loss
+                )
+                vram_gb = (
+                    torch.cuda.memory_allocated() / 2**30
                     if torch.cuda.is_available()
-                    else "cpu"
+                    else 0.0
                 )
-                say(
-                    f"ep {epoch} step {step}/{total_steps} "
-                    f"loss {running_loss / max(running_count, 1):.4f} "
+                if torch.cuda.is_available():
+                    peak_vram = max(
+                        peak_vram,
+                        torch.cuda.max_memory_allocated() / 2**30,
+                    )
+                elapsed_step = max(time.perf_counter() - started, 1e-9)
+                progress.set_postfix_str(
+                    f"ep {epoch + 1}/{args.epochs} "
+                    f"step {step}/{total_steps} "
+                    f"loss {current_loss:.4f} avg {smooth_loss:.4f} "
                     f"lr {scheduler.get_last_lr()[0]:.2e} "
-                    f"{time.perf_counter() - started:.0f}s {peak}"
+                    f"vram {vram_gb:.1f}GB "
+                    f"tok/s {tokens_seen / elapsed_step:.0f}"
                 )
-                running_loss = 0.0
-                running_count = 0
 
-            if args.max_steps and step >= args.max_steps:
-                stop = True
-                break
+                if args.max_steps and step >= args.max_steps:
+                    stop = True
+                    break
+        finally:
+            progress.close()
 
+        epoch_mean = epoch_loss / max(epoch_count, 1)
+        epoch_means.append(epoch_mean)
         model.save_pretrained(out / f"epoch{epoch + 1}")
         make_readable(out / f"epoch{epoch + 1}")
         say(
             f"saved     : {out / f'epoch{epoch + 1}'} | "
-            f"epoch mean loss {epoch_loss / max(epoch_count, 1):.4f}"
+            f"epoch mean loss {epoch_mean:.4f} | "
+            f"elapsed {format_duration(time.perf_counter() - started)}"
         )
         if stop:
             break
@@ -507,16 +569,42 @@ def main() -> int:
     model.save_pretrained(out)
     tokenizer.save_pretrained(out)
     make_readable(out)
+    elapsed = time.perf_counter() - started
     report.update(
         {
             "steps": step,
-            "elapsed_sec": round(time.perf_counter() - started, 1),
+            "elapsed_sec": round(elapsed, 1),
             "final_epoch": min(args.epochs, max(last_epoch + 1, 0)),
             "stopped_early": stop,
+            "tokens_seen": tokens_seen,
+            "peak_vram_gb": round(peak_vram, 2) if peak_vram else None,
+            "final_loss_ema": round(smooth_loss, 6) if smooth_loss else None,
         }
     )
     (out / "train_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    log_summary(
+        logger,
+        "Training summary",
+        [
+            ("Epochs run", f"{len(epoch_means)}"),
+            ("Steps", f"{step}/{total_steps}"),
+            ("Final loss (EMA)", f"{smooth_loss:.4f}" if smooth_loss else "n/a"),
+            (
+                "Last epoch mean loss",
+                f"{epoch_means[-1]:.4f}" if epoch_means else "n/a",
+            ),
+            ("Total time", format_duration(elapsed)),
+            ("Avg step time", f"{elapsed / max(step - done_steps, 1):.2f}s"),
+            ("Throughput", f"{tokens_seen / max(elapsed, 1e-9):.0f} tokens/s"),
+            (
+                "Peak VRAM",
+                f"{peak_vram:.1f} GB" if peak_vram else "n/a (cpu)",
+            ),
+            ("Adapter", out),
+        ],
     )
     say(f"done      : adapter saved to {out}")
     say(f"next      : python train/export_model.py --adapter {out} --output {out / 'merged'}")

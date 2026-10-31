@@ -42,6 +42,7 @@ from ..utils.checkpoints import (
 )
 from ..utils.device import resolve_device
 from ..utils.paths import configure_hf_environment, resolve_project_path
+from ..utils.progress import disable_transformers_progress, quiet_hf_progress
 from ..validator.guards import IdGuard
 from ..validator.validator import ToolExecutor
 from .base import BaseAgent
@@ -493,11 +494,14 @@ class QwenAgent(BaseAgent):
         configure_hf_environment(self.hf_home, force=bool(self.hf_home))
         try:
             import torch  # type: ignore[import-not-found]
+            quiet_hf_progress()
             import transformers  # type: ignore[import-not-found]
             from transformers import (  # type: ignore[import-not-found]
                 AutoModelForCausalLM,
                 AutoTokenizer,
             )
+
+            disable_transformers_progress()
         except ImportError as exc:  # pragma: no cover - environment dependent
             raise RuntimeError(
                 "QwenAgent requires torch and transformers. Install them in the "
