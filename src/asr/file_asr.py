@@ -74,6 +74,10 @@ class FileASR(BaseASR):
         self._by_clip: dict[str, str] = {}
         self._by_basename: dict[str, str] = {}
 
+        #: ``(audio_path, sample_id)`` pairs that were not in the JSONL.
+        self.misses: list[tuple[str, str | None]] = []
+        self._warned_missing = False
+
         self._load()
 
     # ------------------------------------------------------------------
@@ -173,33 +177,46 @@ class FileASR(BaseASR):
     def __len__(self) -> int:
         return len(self._by_id)
 
+    @property
+    def missing_count(self) -> int:
+        """Number of lookups that missed the JSONL (fallback or error)."""
+
+        return len(self.misses)
+
     def transcribe(self, audio_path: str, sample_id: str | None = None) -> str:
         """Return the precomputed transcript for ``audio_path``/``sample_id``.
 
         Lookup order:
         1. exact ``clips`` path (normalised);
-        2. clip basename (``train_0001.wav`` or ``train_0001_u1.wav``);
-        3. explicit ``sample_id``, only for the final ``{id}.wav`` clip;
+        2. explicit ``sample_id``, only for the final ``{id}.wav`` clip;
+        3. clip basename (``train_0001.wav`` or ``train_0001_u1.wav``);
         4. sample id inferred from a final ``{id}.wav`` basename;
         5. optional fallback ASR;
         6. clear :class:`FileNotFoundError`.
 
         A missing history clip never reuses the final request's transcript.
+        Only the first miss is warned about; later misses are counted in
+        :attr:`missing_count` to avoid flooding the log on a large batch.
         """
 
         text = self._lookup(audio_path, sample_id)
         if text is not None:
             return text
 
+        self.misses.append((str(audio_path), sample_id))
+
         if self.fallback is not None and self.fallback_on_missing:
-            warnings.warn(
-                "FileASR: no transcript for "
-                f"audio_path={audio_path!r}, sample_id={sample_id!r} in "
-                f"{self.transcribe_path!r}; using "
-                f"{type(self.fallback).__name__} fallback.",
-                RuntimeWarning,
-                stacklevel=2,
-            )
+            if not self._warned_missing:
+                self._warned_missing = True
+                warnings.warn(
+                    "FileASR: no transcript for "
+                    f"audio_path={audio_path!r}, sample_id={sample_id!r} in "
+                    f"{self.transcribe_path!r}; using "
+                    f"{type(self.fallback).__name__} fallback. Further misses "
+                    "are silent; check FileASR.missing_count for the total.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
             return self.fallback.transcribe(audio_path, sample_id=sample_id)
 
         known = ", ".join(list(self._by_id)[:5])
@@ -215,20 +232,26 @@ class FileASR(BaseASR):
         normalised = self._normalise_clip(audio_path)
         basename = Path(normalised).name
 
-        for key in (normalised, basename):
-            if key in self._by_clip:
-                return self._by_clip[key]
-            if key in self._by_basename:
-                return self._by_basename[key]
+        # 1. Exact clip path: unique per sample, so it always wins.
+        if normalised in self._by_clip:
+            return self._by_clip[normalised]
 
-        # The id fallback is only valid for the final clip ({id}.wav).  A
-        # history clip ({id}_u1.wav ...) must never silently reuse the final
-        # request's transcript; on a miss it has to warn/fallback instead.
+        # 2. Explicit sample id (only for the final ``{id}.wav`` clip).  This
+        #    beats the basename lookup so two samples sharing a WAV filename
+        #    cannot return each other's transcript.
         if sample_id:
             sid = str(sample_id).strip()
             if self._is_final_clip(basename, sid) and sid in self._by_id:
                 return self._by_id[sid]
 
+        # 3. Clip basename lookup (covers history clips and slightly different
+        #    relative paths between the JSONL export and the dataset split).
+        if basename in self._by_clip:
+            return self._by_clip[basename]
+        if basename in self._by_basename:
+            return self._by_basename[basename]
+
+        # 4. Sample id inferred from a final ``{id}.wav`` basename.
         inferred = self._infer_sample_id(basename)
         if (
             inferred
@@ -247,18 +270,21 @@ class FileASR(BaseASR):
 
     @staticmethod
     def _infer_sample_id(filename: str) -> str:
-        """Infer ``train_0001``/``public_0002`` from a WAV basename."""
+        """Infer ``<split>_<digits>`` from a WAV basename.
+
+        Any lowercase alphabetic prefix is accepted (``train_0001``,
+        ``public_0002``, ``dev_0010``, ...), so a new split does not need a code
+        change.
+        """
 
         stem = Path(filename).stem
-        for prefix in ("train_", "public_"):
-            if not stem.startswith(prefix):
-                continue
-            digits = []
-            for character in stem[len(prefix) :]:
-                if character.isdigit():
-                    digits.append(character)
-                else:
-                    break
-            if digits:
-                return f"{prefix}{''.join(digits)}"
-        return ""
+        prefix, separator, rest = stem.partition("_")
+        if not separator or not prefix.isalpha() or not prefix.islower():
+            return ""
+        digits = []
+        for character in rest:
+            if character.isdigit():
+                digits.append(character)
+            else:
+                break
+        return f"{prefix}_{''.join(digits)}" if digits else ""

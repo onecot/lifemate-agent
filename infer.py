@@ -62,7 +62,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments."""
 
     parser = argparse.ArgumentParser(
-        description="Run the LifeMate modular pipeline and write submission.jsonl",
+        description="Run the LifeMate modular pipeline and write a submission JSONL",
     )
     parser.add_argument(
         "--config",
@@ -91,7 +91,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--output",
         type=Path,
         default=None,
-        help="Output JSONL path (default: submission.jsonl, or outputs/submission_dry_run.jsonl)",
+        help="Output JSONL path (default: runtime.output_path, or outputs/submission_dry_run.jsonl)",
     )
     parser.add_argument(
         "--dataset-root",
@@ -204,11 +204,18 @@ def _verbose_line(result: Any) -> str:
 def _print_latency_summary(
     timings: Sequence[tuple[str, float, float, float]],
     warn_threshold: float,
+    failures: int = 0,
 ) -> None:
-    """Print mean / median / p95 latency and slow-sample warnings."""
+    """Print mean / median / p95 latency and slow-sample warnings.
+
+    ``timings`` only contains successful samples, so ``failures`` is reported
+    separately instead of being silently dropped from the mean.
+    """
 
     if not timings:
         print("\nLatency summary: no successful samples.")
+        if failures:
+            print(f"  Failed samples:   {failures} (no latency recorded)")
         return
 
     totals = [item[3] for item in timings]
@@ -216,7 +223,9 @@ def _print_latency_summary(
     llm_times = [item[2] for item in timings]
 
     print("\nLatency summary (seconds)")
-    print(f"  Samples:          {len(timings)}")
+    print(f"  Samples:          {len(timings)} (successful)")
+    if failures:
+        print(f"  Failed:           {failures} (excluded from latency stats)")
     print(f"  Mean:             {statistics.mean(totals):.3f}")
     print(f"  Median (p50):     {statistics.median(totals):.3f}")
     print(f"  p95:              {_percentile(totals, 95):.3f}")
@@ -427,7 +436,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     written = write_jsonl(output_path, records)
     print(f"\nWrote {written} line(s) to {output_path}")
-    _print_latency_summary(timings, args.latency_warn)
+    _print_latency_summary(timings, args.latency_warn, failures)
+    asr_misses = getattr(pipeline.asr, "missing_count", 0)
+    if asr_misses:
+        print(
+            f"ASR transcript misses: {asr_misses} "
+            "(fallback used or sample failed)"
+        )
     if failures:
         print(f"{failures} sample(s) failed; inspect stderr.", file=sys.stderr)
         return 1

@@ -20,7 +20,15 @@ if str(TANLM) not in sys.path:
     sys.path.insert(0, str(TANLM))
 
 from src.asr.file_asr import FileASR  # noqa: E402
-from src.config import ValidatorConfig  # noqa: E402
+from src.config import (  # noqa: E402
+    ASRConfig,
+    AppConfig,
+    ConfigError,
+    LLMConfig,
+    RuntimeConfig,
+    ValidatorConfig,
+    load_config,
+)
 from src.llm.prompt import (  # noqa: E402
     build_native_messages,
     build_native_system_prompt,
@@ -652,6 +660,79 @@ class TestHistoryTranscription(unittest.TestCase):
             self.assertEqual(result.transcript, "yêu cầu cuối")
             self.assertTrue(any(issubclass(item.category, RuntimeWarning) for item in caught))
             self.assertNotIn("audio_text", agent.contexts[0]["history"][0])
+
+
+class TestFileASRLookupPrecedence(unittest.TestCase):
+    def test_sample_id_beats_colliding_basename(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "transcribe.jsonl"
+            path.write_text(
+                json.dumps({"id": "a", "clips": ["audio/z/b.wav"], "text": ["wrong"]})
+                + "\n"
+                + json.dumps(
+                    {"id": "b", "clips": ["audio/b/b.wav"], "text": ["right"]}
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            asr = FileASR(str(path))
+
+            # ``b.wav`` was first indexed from sample "a"; the explicit
+            # sample_id must still resolve to sample "b".
+            self.assertEqual(
+                asr.transcribe("audio/x/b.wav", sample_id="b"),
+                "right",
+            )
+            # Without sample_id the basename lookup is the only option.
+            self.assertEqual(asr.transcribe("audio/x/b.wav"), "wrong")
+
+
+class TestFileASRMissReporting(unittest.TestCase):
+    class _Fallback:
+        def transcribe(self, audio_path: str, sample_id: str | None = None) -> str:
+            return "fallback"
+
+    def test_fallback_warns_once_and_counts_misses(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "transcribe.jsonl"
+            path.write_text(
+                json.dumps({"id": "a", "clips": ["audio/a/a.wav"], "text": ["x"]})
+                + "\n",
+                encoding="utf-8",
+            )
+            asr = FileASR(str(path), fallback=self._Fallback())
+
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                self.assertEqual(asr.transcribe("nope1.wav", sample_id="a"), "fallback")
+                self.assertEqual(asr.transcribe("nope2.wav", sample_id="a"), "fallback")
+
+            runtime_warnings = [
+                item for item in caught if issubclass(item.category, RuntimeWarning)
+            ]
+            self.assertEqual(len(runtime_warnings), 1)
+            self.assertEqual(asr.missing_count, 2)
+
+
+class TestConfigPrecedence(unittest.TestCase):
+    def _config(self, llm_turns: int, runtime_turns: int | None) -> AppConfig:
+        return AppConfig(
+            asr=ASRConfig(),
+            llm=LLMConfig(max_turns=llm_turns),
+            validator=ValidatorConfig(),
+            runtime=RuntimeConfig(max_turns=runtime_turns),
+        )
+
+    def test_runtime_max_turns_overrides_llm(self) -> None:
+        self.assertEqual(self._config(llm_turns=6, runtime_turns=None).max_turns, 6)
+        self.assertEqual(self._config(llm_turns=6, runtime_turns=4).max_turns, 4)
+
+    def test_file_alias_requires_transcribe_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "for_alias.yaml"
+            path.write_text("asr:\n  name: file_asr\n", encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                load_config(path)
 
 
 class TestNativePromptParity(unittest.TestCase):

@@ -37,6 +37,6 @@ class BaseAgent(ABC):
         Returns:
             ``tool_calls`` is normally ``env.get_tool_calls()``; ``state_hash``
             is normally ``env.get_state_hash()``.  Both are written verbatim to
-            ``submission.jsonl``.
+            ``outputs/submission.jsonl``.
         """
         raise NotImplementedError

@@ -5,13 +5,21 @@
 #
 # The watcher only exits successfully when adapter_model.safetensors exists and
 # train/export_model.py --check reports a loadable config.
+#
+# Overridable environment variables (all optional):
+#   TANLM_ROOT      project root (default: parent of this script's directory)
+#   TANLM_ENV_ROOT  directory holding the shared envs (default: $TANLM_ROOT/../env)
+#   TANLM_PY        python executable used to merge the adapter
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT"
+TANLM_ROOT="${TANLM_ROOT:-$ROOT}"
+export TANLM_ROOT
+cd "$TANLM_ROOT"
 
-PID_FILE="$ROOT/outputs/sft_qwen35.pid"
-ADAPTER="$ROOT/checkpoints/llm/qwen3.5_sft_v1"
+ENV_ROOT="${TANLM_ENV_ROOT:-$TANLM_ROOT/../env}"
+PID_FILE="$TANLM_ROOT/outputs/sft_qwen35.pid"
+ADAPTER="$TANLM_ROOT/checkpoints/llm/qwen3.5_sft_v1"
 MERGED="$ADAPTER/merged"
 
 if [[ ! -f "$PID_FILE" ]]; then
@@ -31,14 +39,19 @@ if [[ ! -f "$ADAPTER/adapter_model.safetensors" || ! -f "$ADAPTER/adapter_config
 fi
 
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
-export HF_HOME="${HF_HOME:-$ROOT/.cache/huggingface}"
+export HF_HOME="${HF_HOME:-$TANLM_ROOT/.cache/huggingface}"
 export HF_HUB_CACHE="${HF_HUB_CACHE:-$HF_HOME/hub}"
-export PYTHONPATH="/path/to/ZaloAI/env/qwen35-py310-tfm5.20:/path/to/ZaloAI/env/venv-se-py310-torch2.6/lib/python3.10/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$ENV_ROOT/qwen35-py310-tfm5.20:$ENV_ROOT/venv-se-py310-torch2.6/lib/python3.10/site-packages${PYTHONPATH:+:$PYTHONPATH}"
 export TOKENIZERS_PARALLELISM=false
 export PYTHONUNBUFFERED=1
 export PYTHONDONTWRITEBYTECODE=1
 
-PY="/path/to/ZaloAI/env/conda-zac-py310-torch2.6-tfm5.20/bin/python"
+PY="${TANLM_PY:-$ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20/bin/python}"
+
+if [[ ! -x "$PY" ]]; then
+  echo "python not found: $PY (set TANLM_PY or TANLM_ENV_ROOT)" >&2
+  exit 1
+fi
 
 echo "exporting $ADAPTER -> $MERGED ..."
 "$PY" train/export_model.py \

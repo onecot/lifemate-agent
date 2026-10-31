@@ -62,7 +62,7 @@ runtime:
   split: public_test
   # Relative paths are resolved from the tanlm/ directory.
   dataset_root: Dataset
-  output_path: submission.jsonl
+  output_path: outputs/submission.jsonl
   # Reserved for a future batched ASR/LLM implementation; the skeleton loop is
   # sequential so that every sample keeps its own ToolEnv session.
   batch_size: 1

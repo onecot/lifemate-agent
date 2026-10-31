@@ -10,14 +10,20 @@ Thư mục này chứa hai script độc lập, chỉ ghi dữ liệu trong `tan
 
 ## 1. Môi trường
 
-Qwen3.5 cần transformers 5.x; env này đã có sẵn trên máy:
+Qwen3.5 cần transformers 5.x; env này đã có sẵn trên máy. Khai báo một lần
+(đường dẫn tùy máy):
 
 ```bash
-cd /path/to/ZaloAI/tanlm
+TANLM_ROOT=$(pwd)                # chạy từ tanlm/
+ENV_ROOT="$TANLM_ROOT/../env"    # nơi chứa các venv dùng chung
+```
 
-export PYTHONPATH=/path/to/ZaloAI/env/qwen35-py310-tfm5.20:/path/to/ZaloAI/env/venv-se-py310-torch2.6/lib/python3.10/site-packages
-PY=/path/to/ZaloAI/env/conda-zac-py310-torch2.6-tfm5.20/bin/python
-MODEL=/path/to/ZaloAI/env/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+```bash
+cd "$TANLM_ROOT"
+
+export PYTHONPATH=$ENV_ROOT/qwen35-py310-tfm5.20:$ENV_ROOT/venv-se-py310-torch2.6/lib/python3.10/site-packages
+PY=$ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20/bin/python
+MODEL=$ENV_ROOT/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
 ```
 
 Không cần tải Hub: `--model` trỏ thẳng snapshot local và tokenizer dùng `local_files_only=True`.
@@ -43,7 +49,7 @@ length: median=6819 p95=9724 max=11403
 Cách ngắn nhất: dùng launcher đã đóng gói sẵn môi trường và tham số.
 
 ```bash
-cd /path/to/ZaloAI/tanlm
+cd "$TANLM_ROOT"
 mkdir -p outputs
 nohup bash train/launch_sft.sh > outputs/sft_qwen35.log 2>&1 &
 echo $! | tee outputs/sft_qwen35.pid
@@ -58,18 +64,18 @@ nohup bash train/launch_sft.sh --load-in-4bit > outputs/sft_qwen35.log 2>&1 &
 Lệnh đầy đủ (không dùng launcher) ở dưới.
 
 ```bash
-cd /path/to/ZaloAI/tanlm
+cd "$TANLM_ROOT"
 
-export PYTHONPATH=/path/to/ZaloAI/env/qwen35-py310-tfm5.20:/path/to/ZaloAI/env/venv-se-py310-torch2.6/lib/python3.10/site-packages
-PY=/path/to/ZaloAI/env/conda-zac-py310-torch2.6-tfm5.20/bin/python
-MODEL=/path/to/ZaloAI/env/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+export PYTHONPATH=$ENV_ROOT/qwen35-py310-tfm5.20:$ENV_ROOT/venv-se-py310-torch2.6/lib/python3.10/site-packages
+PY=$ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20/bin/python
+MODEL=$ENV_ROOT/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
 
 mkdir -p outputs checkpoints/llm
 rm -f outputs/sft_qwen35.log
 
 nohup env \
   CUDA_VISIBLE_DEVICES=0 \
-  HF_HOME=/path/to/ZaloAI/tanlm/.cache/huggingface \
+  HF_HOME="$TANLM_ROOT/.cache/huggingface" \
   PYTHONUNBUFFERED=1 \
   PYTHONDONTWRITEBYTECODE=1 \
   "$PY" train/sft_qwen35.py \
@@ -109,11 +115,11 @@ echo $! | tee outputs/sft_qwen35.pid
 Sau khi train xong (hoặc sau epoch 1 nếu muốn thử):
 
 ```bash
-cd /path/to/ZaloAI/tanlm
+cd "$TANLM_ROOT"
 
-export PYTHONPATH=/path/to/ZaloAI/env/qwen35-py310-tfm5.20:/path/to/ZaloAI/env/venv-se-py310-torch2.6/lib/python3.10/site-packages
-PY=/path/to/ZaloAI/env/conda-zac-py310-torch2.6-tfm5.20/bin/python
-MODEL=/path/to/ZaloAI/env/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+export PYTHONPATH=$ENV_ROOT/qwen35-py310-tfm5.20:$ENV_ROOT/venv-se-py310-torch2.6/lib/python3.10/site-packages
+PY=$ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20/bin/python
+MODEL=$ENV_ROOT/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
 
 nohup env CUDA_VISIBLE_DEVICES=0 PYTHONUNBUFFERED=1 \
   "$PY" train/export_model.py \

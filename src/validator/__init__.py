@@ -16,6 +16,7 @@ from .guards import (
     fold,
     list_ids,
     scalars,
+    summarize_ids,
 )
 from .validator import (
     ExecutionResult,
@@ -44,4 +45,5 @@ __all__ = [
     "repair_tool_name",
     "resolve_place",
     "scalars",
+    "summarize_ids",
 ]

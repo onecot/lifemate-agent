@@ -28,6 +28,7 @@ __all__ = [
     "fold",
     "list_ids",
     "scalars",
+    "summarize_ids",
 ]
 
 #: Optional arguments the gold trajectories almost never pass.  The reference

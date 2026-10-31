@@ -114,10 +114,19 @@ File bắt buộc:
 | ZipFormer | `jit_script.pt`, `bpe.model` |
 | Qwen | `config.json`, `tokenizer_config.json`, ít nhất một `*.safetensors` hoặc `*.bin` |
 
+## Biến môi trường (khai báo một lần)
+
+Các lệnh bên dưới dùng hai biến này; đường dẫn tùy máy, không hard-code:
+
+```bash
+TANLM_ROOT=/path/to/ZaloAI/tanlm   # thư mục dự án
+ENV_ROOT="$TANLM_ROOT/../env"      # nơi chứa các venv dùng chung
+```
+
 ## Chạy dry-run (không cần model)
 
 ```bash
-cd /path/to/ZaloAI/tanlm
+cd "$TANLM_ROOT"
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python infer.py --dry-run
 ```
 
@@ -138,7 +147,7 @@ Mặc định dry-run:
 này có thể dùng:
 
 ```bash
-PY=/path/to/ZaloAI/env/venv-se-py310-torch2.6/bin/python
+PY=$ENV_ROOT/venv-se-py310-torch2.6/bin/python
 ```
 
 Hoặc trỏ `PY` tới virtualenv của bạn.
@@ -146,7 +155,7 @@ Hoặc trỏ `PY` tới virtualenv của bạn.
 ### 1. Tải weights vào `tanlm/checkpoints/`
 
 ```bash
-cd /path/to/ZaloAI/tanlm
+cd "$TANLM_ROOT"
 source env.sh
 
 # Kiểm tra cấu hình và đường dẫn, chưa tải
@@ -221,10 +230,10 @@ head -1 outputs/submission_smoke.jsonl
 ```bash
 PYTHONDONTWRITEBYTECODE=1 $PY infer.py \
   --config configs/experiment_real.yaml \
-  --output submission_real.jsonl
+  --output outputs/submission_real.jsonl
 ```
 
-Hoặc dùng `runtime.output_path` trong config (`submission_real.jsonl`):
+Hoặc dùng `runtime.output_path` trong config (`outputs/submission_real.jsonl`):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 $PY infer.py --config configs/experiment_real.yaml
@@ -312,7 +321,7 @@ trạng thái quyền đọc và bảng so sánh nằm trong
 
 - Config public: `configs/exp_v3_qwen35_sft.yaml`
   (FileASR + `checkpoints/llm/qwen3.5_sft_v1/merged`, native Qwen3.5 XML,
-  `max_turns=8`, `max_seconds=22`).
+  `max_turns=8`, `max_seconds=28`).
 - Config dev 219 mẫu gold-text: `configs/dev_v3_qwen35_sft.yaml`.
 - SFT: `train/README.md`, log `outputs/sft_qwen35.log`; adapter được merge bằng
   `train/export_model.py` (hoặc watcher `scripts/wait_and_export.sh`).
@@ -340,7 +349,7 @@ trạng thái quyền đọc và bảng so sánh nằm trong
 | `llm.max_turns` | số lượt tool tối đa (mặc định 8) |
 | `llm.temperature` | 0 = greedy |
 | `llm.max_new_tokens` | ngân sách sinh mỗi lượt |
-| `llm.max_seconds` | ngân sách LLM mềm mỗi mẫu, 0 = không giới hạn (v3 dùng 22 s) |
+| `llm.max_seconds` | ngân sách LLM mềm mỗi mẫu, 0 = không giới hạn (v3 dùng 28 s) |
 | `llm.options.torch_dtype` | `auto`, `float32`, `float16`, `bfloat16` |
 | `llm.options.attn_implementation` | `sdpa`, `flash_attention_2`, ... |
 | `validator.drop_optional_arguments` | bỏ tham số tuỳ chọn mà gold hiếm khi truyền (`DROP_ARGS`) |

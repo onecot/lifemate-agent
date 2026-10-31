@@ -84,7 +84,7 @@ class RuntimeConfig:
 
     split: str = "public_test"
     dataset_root: str = "Dataset"
-    output_path: str = "submission.jsonl"
+    output_path: str = "outputs/submission.jsonl"
     batch_size: int = 1
     dry_run_limit: int = 3
     #: Optional override of ``llm.max_turns`` (kept for v3 configs).
@@ -103,6 +103,19 @@ class AppConfig:
     runtime: RuntimeConfig
     #: Raw YAML mapping, available for experimental plug-in options.
     raw: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def max_turns(self) -> int:
+        """Effective tool-calling turns.
+
+        ``runtime.max_turns`` is the legacy v3 override and wins when set;
+        otherwise ``llm.max_turns`` applies.  Keeping the rule here (instead of
+        in each caller) avoids the two values drifting apart.
+        """
+
+        if self.runtime.max_turns is not None:
+            return self.runtime.max_turns
+        return self.llm.max_turns
 
 
 def _section(raw: Mapping[str, Any], name: str) -> Mapping[str, Any]:
@@ -241,7 +254,7 @@ def load_config(path: str | Path) -> AppConfig:
     runtime = RuntimeConfig(
         split=_string(runtime_raw, "split", "public_test"),
         dataset_root=_string(runtime_raw, "dataset_root", "Dataset"),
-        output_path=_string(runtime_raw, "output_path", "submission.jsonl"),
+        output_path=_string(runtime_raw, "output_path", "outputs/submission.jsonl"),
         batch_size=_integer(runtime_raw, "batch_size", 1),
         dry_run_limit=_integer(runtime_raw, "dry_run_limit", 3),
         max_turns=runtime_max_turns,
@@ -250,7 +263,7 @@ def load_config(path: str | Path) -> AppConfig:
 
     if asr.sample_rate <= 0:
         raise ConfigError("'asr.sample_rate' must be positive")
-    if asr.name == "file" and not asr.transcribe_path:
+    if asr.name in {"file", "file_asr"} and not asr.transcribe_path:
         raise ConfigError(
             "'asr.transcribe_path' is required when 'asr.name' is 'file'"
         )

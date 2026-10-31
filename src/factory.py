@@ -121,6 +121,11 @@ def build_asr(config: AppConfig, dry_run: bool = False) -> BaseASR:
                 "expected 'zipformer' or empty"
             )
 
+        # Zipformer-only options were consumed by the lazy fallback above; do
+        # not leak them into FileASR (they would be swallowed silently).
+        for key in ("bpe_path", "chunk_size", "num_mel_bins", "lowercase"):
+            options.pop(key, None)
+
         return FileASR(
             transcribe_path,
             fallback=fallback,
@@ -145,12 +150,9 @@ def build_agent(
 
     name = "dummy" if dry_run else config.llm.name
     options = dict(config.llm.options)
-    # ``runtime.max_turns`` is the v3 override; otherwise use llm.max_turns.
-    max_turns = (
-        config.runtime.max_turns
-        if config.runtime.max_turns is not None
-        else config.llm.max_turns
-    )
+    # ``runtime.max_turns`` (v3 override) wins over ``llm.max_turns``; the rule
+    # lives in ``AppConfig.max_turns`` so every caller agrees.
+    max_turns = config.max_turns
 
     if name in {"dummy", "mock"}:
         drop_empty = bool(

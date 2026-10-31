@@ -24,6 +24,9 @@ ENV/
 /Dataset
 /data/
 *.jsonl
+# Transcript cache bắt buộc cho configs `asr.name: file` (xem README).
+!transcribe.jsonl
+!transcribe_public.jsonl
 *.parquet
 *.csv
 *.zip

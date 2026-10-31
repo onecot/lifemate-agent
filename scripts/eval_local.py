@@ -307,6 +307,99 @@ def replay_hash(
     return env.get_state_hash()
 
 
+def _score_one(
+    sample_id: str,
+    label_row: Mapping[str, Any],
+    prediction_row: Mapping[str, Any],
+    tool_env_factory: Any,
+    dataset_root: Path,
+    split: str,
+    fuzzy_map: Mapping[str, set[str]],
+) -> dict[str, Any]:
+    """Score one overlapping sample (label + prediction)."""
+
+    label = label_row.get("label")
+    if not isinstance(label, Mapping):
+        raise ValueError("missing 'label' object")
+    gold_calls = label.get("tool_calls")
+    if not isinstance(gold_calls, list):
+        raise ValueError("label.tool_calls must be a list")
+
+    pred_calls = prediction_row.get("tool_calls") or []
+    if not isinstance(pred_calls, list):
+        raise ValueError("submission.tool_calls must be a list")
+    submitted_hash = str(prediction_row.get("state_hash") or "")
+
+    gold_hash = replay_hash(
+        tool_env_factory,
+        dataset_root,
+        split,
+        sample_id,
+        gold_calls,
+    )
+    scored = score_sample(
+        pred_calls,
+        gold_calls,
+        submitted_hash,
+        gold_hash,
+        fuzzy_map,
+    )
+
+    gold_asks = [
+        call
+        for call in gold_calls
+        if isinstance(call, Mapping)
+        and call.get("name") == "sys.ask_missing_info"
+    ]
+    ask_ok = any(
+        calls_compatible(pred, gold, fuzzy_map)
+        for pred in pred_calls
+        for gold in gold_asks
+    )
+
+    return {
+        "id": sample_id,
+        **scored,
+        "gold_has_ask": bool(gold_asks),
+        "ask_matched": ask_ok,
+        "pred_calls": pred_calls,
+        "gold_calls": gold_calls,
+        "submitted_hash": submitted_hash,
+        "gold_hash": gold_hash,
+    }
+
+
+def _failed_record(
+    sample_id: str,
+    prediction_row: Mapping[str, Any],
+    exc: Exception,
+) -> dict[str, Any]:
+    """Score-0 record for a sample that could not be replayed/scored."""
+
+    pred_calls = prediction_row.get("tool_calls") or []
+    if not isinstance(pred_calls, list):
+        pred_calls = []
+    return {
+        "id": sample_id,
+        "score": 0.0,
+        "hash_match": False,
+        "M": 0,
+        "U": len(pred_calls),
+        "G": 0,
+        "P": 0.0,
+        "R": 0.0,
+        "empty_gold": False,
+        "empty_correct": False,
+        "gold_has_ask": False,
+        "ask_matched": False,
+        "pred_calls": pred_calls,
+        "gold_calls": [],
+        "submitted_hash": str(prediction_row.get("state_hash") or ""),
+        "gold_hash": "",
+        "error": f"{type(exc).__name__}: {exc}",
+    }
+
+
 def _format_percent(value: float | None, numerator: int, denominator: int) -> str:
     if value is None:
         return f"n/a (n={denominator})"
@@ -377,7 +470,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     dataset_root = args.dataset_root.expanduser().resolve()
     split_root = dataset_root / args.split
     labels_path = (
-        args.labels.expanduser()
+        args.labels.expanduser().resolve()
         if args.labels is not None
         else split_root / f"{args.split}.jsonl"
     )
@@ -448,65 +541,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         ) from exc
 
     records: list[dict[str, Any]] = []
+    replay_errors = 0
     for sample_id in sample_ids:
-        label = labels[sample_id].get("label")
-        if not isinstance(label, Mapping):
-            raise SystemExit(f"{sample_id}: missing 'label' object")
-        gold_calls = label.get("tool_calls")
-        if not isinstance(gold_calls, list):
-            raise SystemExit(f"{sample_id}: label.tool_calls must be a list")
-
-        prediction = predictions[sample_id]
-        pred_calls = prediction.get("tool_calls") or []
-        if not isinstance(pred_calls, list):
-            raise SystemExit(f"{sample_id}: submission.tool_calls must be a list")
-        submitted_hash = str(prediction.get("state_hash") or "")
-
-        gold_hash = replay_hash(
-            ToolEnv,
-            dataset_root,
-            args.split,
-            sample_id,
-            gold_calls,
-        )
-        scored = score_sample(
-            pred_calls,
-            gold_calls,
-            submitted_hash,
-            gold_hash,
-            fuzzy_map,
-        )
-
-        gold_ask = any(
-            isinstance(call, Mapping) and call.get("name") == "sys.ask_missing_info"
-            for call in gold_calls
-        )
-        ask_ok = False
-        if gold_ask:
-            gold_asks = [
-                call
-                for call in gold_calls
-                if isinstance(call, Mapping)
-                and call.get("name") == "sys.ask_missing_info"
-            ]
-            ask_ok = any(
-                calls_compatible(pred, gold, fuzzy_map)
-                for pred in pred_calls
-                for gold in gold_asks
+        # One malformed label/prediction must not abort the whole evaluation.
+        try:
+            record = _score_one(
+                sample_id,
+                labels[sample_id],
+                predictions[sample_id],
+                ToolEnv,
+                dataset_root,
+                args.split,
+                fuzzy_map,
             )
-
-        records.append(
-            {
-                "id": sample_id,
-                **scored,
-                "gold_has_ask": gold_ask,
-                "ask_matched": ask_ok,
-                "pred_calls": pred_calls,
-                "gold_calls": gold_calls,
-                "submitted_hash": submitted_hash,
-                "gold_hash": gold_hash,
-            }
-        )
+        except Exception as exc:  # noqa: BLE001 - keep scoring the other samples
+            replay_errors += 1
+            print(
+                f"WARNING: {sample_id}: cannot score "
+                f"({type(exc).__name__}: {exc})",
+                file=sys.stderr,
+            )
+            record = _failed_record(sample_id, predictions[sample_id], exc)
+        records.append(record)
 
     n = len(records)
     state_matches = sum(1 for record in records if record["hash_match"])
@@ -560,18 +616,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"{'  (non-empty gold only)':<40}"
             f"{f'{nonempty_rate:.2f}% ({nonempty_matches}/{len(nonempty)})':>34}"
         )
-    print(
-        f"{'Tool-call Micro Precision':<40}"
-        f"{(f'{precision * 100:.2f}%' if precision is not None else 'n/a'):>34}"
-    )
-    print(
-        f"{'Tool-call Micro Recall':<40}"
-        f"{(f'{recall * 100:.2f}%' if recall is not None else 'n/a'):>34}"
-    )
-    print(
-        f"{'Tool-call Micro F1':<40}"
-        f"{(f'{f1 * 100:.2f}%' if f1 is not None else 'n/a'):>34}"
-    )
+    print(f"{'Tool-call Micro Precision':<40}{f'{precision * 100:.2f}%':>34}")
+    print(f"{'Tool-call Micro Recall':<40}{f'{recall * 100:.2f}%':>34}")
+    print(f"{'Tool-call Micro F1':<40}{f'{f1 * 100:.2f}%':>34}")
     print(f"{'  M / U / G':<40}{f'{matched} / {unmatched} / {gold_total}':>34}")
     print(f"{'Official Mean Score':<40}{f'{mean_score:.2f} / 100':>34}")
     print(
@@ -591,6 +638,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if extra:
         print(f"WARNING: {len(extra)} prediction ID(s) are not in the labels.")
+    if replay_errors:
+        print(
+            f"WARNING: {replay_errors} sample(s) could not be scored "
+            "(see stderr); they count as score 0."
+        )
     print(
         "Formula: non-empty gold -> hash gate + 2PR/(P+R); "
         "empty gold -> 1 iff no calls."

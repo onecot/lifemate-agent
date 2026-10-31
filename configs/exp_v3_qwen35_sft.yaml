@@ -23,7 +23,7 @@ asr:
   name: file
   transcribe_path: transcribe_public.jsonl
   # Used only by the lazy fallback when the JSONL has no matching clip/id.
-  model_path: /path/to/workspace/team_asr/exp/asr/out/ft_zipformer_enhanced_lr0.0001_all/jit_script.pt
+  model_path: ../team_asr/exp/asr/out/ft_zipformer_enhanced_lr0.0001_all/jit_script.pt
   repo_id: ""
   revision: ""
   local_files_only: true
@@ -71,7 +71,7 @@ validator:
 runtime:
   split: public_test
   dataset_root: Dataset
-  output_path: submission_public_v3_qwen35_sft.jsonl
+  output_path: outputs/submission_public_v3_qwen35_sft.jsonl
   batch_size: 1
   dry_run_limit: 3
   # v3 override; the factory also accepts llm.max_turns.

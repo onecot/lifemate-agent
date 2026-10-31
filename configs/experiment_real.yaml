@@ -55,7 +55,7 @@ validator:
 runtime:
   split: public_test
   dataset_root: Dataset
-  output_path: submission_real.jsonl
+  output_path: outputs/submission_real.jsonl
   batch_size: 1
   dry_run_limit: 3
   hf_home: .cache/huggingface

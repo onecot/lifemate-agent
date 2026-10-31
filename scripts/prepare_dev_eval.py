@@ -26,6 +26,7 @@ Only writes under ``tanlm/outputs/``; ``Dataset/`` stays read-only.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -48,7 +49,33 @@ def _read_jsonl(path: Path) -> list[dict]:
         return [json.loads(line) for line in handle if line.strip()]
 
 
+def _is_within(path: Path, root: Path) -> bool:
+    """Whether ``path`` is ``root`` itself or lives underneath it.
+
+    ``os.path.abspath`` is used instead of ``Path.resolve`` so an existing
+    symlink is compared by its own location, not by the directory it points at.
+    """
+
+    absolute = Path(os.path.abspath(path))
+    root_absolute = Path(os.path.abspath(root))
+    try:
+        absolute.relative_to(root_absolute)
+    except ValueError:
+        return False
+    return True
+
+
 def _symlink(target: Path, link: Path) -> None:
+    """(Re)create ``link`` pointing at ``target``.
+
+    Removing an existing entry is only allowed inside :data:`OUT_ROOT`; any
+    other path aborts the run instead of deleting real data.
+    """
+
+    if not _is_within(link, OUT_ROOT):
+        raise SystemExit(
+            f"refusing to replace {link}: it is outside {OUT_ROOT}"
+        )
     if link.is_symlink() or link.exists():
         if link.is_dir() and not link.is_symlink():
             shutil.rmtree(link)
