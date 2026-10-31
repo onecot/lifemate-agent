@@ -35,6 +35,7 @@ class DummyAgent(BaseAgent):
         call_read_tool: Set to ``False`` to produce an empty submission line.
         read_tools: Candidate read tools in priority order.
         drop_empty_arguments: Forwarded to :class:`ToolExecutor`.
+        drop_optional_arguments: Forwarded to :class:`ToolExecutor`.
         ground_places: Forwarded to :class:`ToolExecutor`.
         repair_tool_names: Forwarded to :class:`ToolExecutor`.
     """
@@ -46,6 +47,7 @@ class DummyAgent(BaseAgent):
         call_read_tool: bool = True,
         read_tools: Sequence[str] | None = None,
         drop_empty_arguments: bool = True,
+        drop_optional_arguments: bool = True,
         ground_places: bool = True,
         repair_tool_names: bool = True,
         **options: Any,
@@ -56,6 +58,7 @@ class DummyAgent(BaseAgent):
         self.read_tools = tuple(read_tools or _DEFAULT_READ_TOOLS)
         self.executor_options = {
             "drop_empty_arguments": drop_empty_arguments,
+            "drop_optional_arguments": drop_optional_arguments,
             "ground_places": ground_places,
             "repair_tool_names": repair_tool_names,
         }

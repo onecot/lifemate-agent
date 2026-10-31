@@ -1,0 +1,65 @@
+# =============================================================================
+# Held-out dev evaluation: Qwen3.5-4B SFT + gold transcripts
+#
+# 219 samples whose final/history calls touch a held-out app, prepared by
+# scripts/prepare_dev_eval.py.  ASR is a FileASR lookup of num_norm(audio_text),
+# so the score isolates the LLM/agent from ASR errors.
+#
+#   python scripts/prepare_dev_eval.py
+#   python infer.py --config configs/dev_v3_qwen35_sft.yaml \
+#       --split dev --dataset-root outputs/dev_eval \
+#       --output outputs/submission_dev_v3.jsonl
+#   python scripts/eval_local.py \
+#       --submission outputs/submission_dev_v3.jsonl \
+#       --labels outputs/dev_eval/dev/dev.jsonl \
+#       --split dev --dataset-root outputs/dev_eval \
+#       --out outputs/eval_dev_v3.json --show-errors 10
+# =============================================================================
+
+asr:
+  name: file
+  transcribe_path: outputs/dev_eval/dev_transcribe.jsonl
+  model_path: ""
+  repo_id: ""
+  revision: ""
+  local_files_only: true
+  device: cpu
+  sample_rate: 16000
+  language: vi
+  options:
+    fallback: ""
+
+llm:
+  name: qwen
+  model_path: checkpoints/llm/qwen3.5_sft_v1/merged
+  adapter_path: ""
+  repo_id: ""
+  revision: ""
+  local_files_only: true
+  device: auto
+  max_turns: 8
+  temperature: 0.0
+  max_new_tokens: 768
+  max_seconds: 22.0
+  options:
+    torch_dtype: auto
+    attn_implementation: sdpa
+    trust_remote_code: true
+    use_native_tool_calling: true
+    enable_thinking: false
+    merge_adapter: false
+
+validator:
+  drop_empty_arguments: true
+  drop_optional_arguments: true
+  ground_places: true
+  repair_tool_names: true
+
+runtime:
+  split: dev
+  dataset_root: outputs/dev_eval
+  output_path: outputs/submission_dev_v3.jsonl
+  batch_size: 1
+  dry_run_limit: 3
+  max_turns: 8
+  hf_home: .cache/huggingface

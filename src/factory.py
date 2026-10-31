@@ -145,6 +145,12 @@ def build_agent(
 
     name = "dummy" if dry_run else config.llm.name
     options = dict(config.llm.options)
+    # ``runtime.max_turns`` is the v3 override; otherwise use llm.max_turns.
+    max_turns = (
+        config.runtime.max_turns
+        if config.runtime.max_turns is not None
+        else config.llm.max_turns
+    )
 
     if name in {"dummy", "mock"}:
         drop_empty = bool(
@@ -154,9 +160,10 @@ def build_agent(
             )
         )
         return DummyAgent(
-            max_turns=config.llm.max_turns,
+            max_turns=max_turns,
             catalog=catalog,
             drop_empty_arguments=drop_empty,
+            drop_optional_arguments=config.validator.drop_optional_arguments,
             ground_places=config.validator.ground_places,
             repair_tool_names=config.validator.repair_tool_names,
             **options,
@@ -175,9 +182,10 @@ def build_agent(
             revision=config.llm.revision,
             local_files_only=config.llm.local_files_only,
             device=config.llm.device,
-            max_turns=config.llm.max_turns,
+            max_turns=max_turns,
             temperature=config.llm.temperature,
             max_new_tokens=config.llm.max_new_tokens,
+            max_seconds=config.llm.max_seconds,
             catalog=catalog,
             validator_config=config.validator,
             use_native_tool_calling=use_native,

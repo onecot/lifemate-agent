@@ -178,11 +178,13 @@ class FileASR(BaseASR):
 
         Lookup order:
         1. exact ``clips`` path (normalised);
-        2. clip basename (``train_0001.wav``);
-        3. explicit ``sample_id``;
-        4. sample id inferred from the audio basename;
+        2. clip basename (``train_0001.wav`` or ``train_0001_u1.wav``);
+        3. explicit ``sample_id``, only for the final ``{id}.wav`` clip;
+        4. sample id inferred from a final ``{id}.wav`` basename;
         5. optional fallback ASR;
         6. clear :class:`FileNotFoundError`.
+
+        A missing history clip never reuses the final request's transcript.
         """
 
         text = self._lookup(audio_path, sample_id)
@@ -219,16 +221,29 @@ class FileASR(BaseASR):
             if key in self._by_basename:
                 return self._by_basename[key]
 
+        # The id fallback is only valid for the final clip ({id}.wav).  A
+        # history clip ({id}_u1.wav ...) must never silently reuse the final
+        # request's transcript; on a miss it has to warn/fallback instead.
         if sample_id:
             sid = str(sample_id).strip()
-            if sid in self._by_id:
+            if self._is_final_clip(basename, sid) and sid in self._by_id:
                 return self._by_id[sid]
 
         inferred = self._infer_sample_id(basename)
-        if inferred and inferred in self._by_id:
+        if (
+            inferred
+            and self._is_final_clip(basename, inferred)
+            and inferred in self._by_id
+        ):
             return self._by_id[inferred]
 
         return None
+
+    @staticmethod
+    def _is_final_clip(filename: str, sample_id: str) -> bool:
+        """Whether ``filename`` is the final ``<sample_id>.wav`` clip."""
+
+        return Path(filename).stem == str(sample_id).strip()
 
     @staticmethod
     def _infer_sample_id(filename: str) -> str:

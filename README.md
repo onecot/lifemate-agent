@@ -308,6 +308,19 @@ Các config so sánh weights đã tạo:
 trạng thái quyền đọc và bảng so sánh nằm trong
 `reports/sft_weights_comparison.md`.
 
+### 8. v3: Qwen3.5-4B SFT + native tool calling
+
+- Config public: `configs/exp_v3_qwen35_sft.yaml`
+  (FileASR + `checkpoints/llm/qwen3.5_sft_v1/merged`, native Qwen3.5 XML,
+  `max_turns=8`, `max_seconds=22`).
+- Config dev 219 mẫu gold-text: `configs/dev_v3_qwen35_sft.yaml`.
+- SFT: `train/README.md`, log `outputs/sft_qwen35.log`; adapter được merge bằng
+  `train/export_model.py` (hoặc watcher `scripts/wait_and_export.sh`).
+- Hard guards: `DROP_ARGS`, `IdGuard`, validate-before-call, cache call lặp.
+- Kiểm chứng parity prompt/tool schema với formatter huấn luyện và audit guard
+  trên toàn bộ gold train: `reports/v3_agent_validation.md`.
+- Test: `python -m unittest discover -s tests -v` (17 test).
+
 ## Cấu hình
 
 `configs/experiment_real.yaml`:
@@ -324,11 +337,14 @@ trạng thái quyền đọc và bảng so sánh nằm trong
 | `llm.adapter_path` | thư mục PEFT/LoRA adapter (tuỳ chọn) |
 | `llm.repo_id` | `Qwen/Qwen2.5-3B-Instruct` |
 | `llm.device` | `auto`, `cpu`, `cuda:0`, ... |
-| `llm.max_turns` | số lượt tool tối đa |
+| `llm.max_turns` | số lượt tool tối đa (mặc định 8) |
 | `llm.temperature` | 0 = greedy |
 | `llm.max_new_tokens` | ngân sách sinh mỗi lượt |
+| `llm.max_seconds` | ngân sách LLM mềm mỗi mẫu, 0 = không giới hạn (v3 dùng 22 s) |
 | `llm.options.torch_dtype` | `auto`, `float32`, `float16`, `bfloat16` |
 | `llm.options.attn_implementation` | `sdpa`, `flash_attention_2`, ... |
+| `validator.drop_optional_arguments` | bỏ tham số tuỳ chọn mà gold hiếm khi truyền (`DROP_ARGS`) |
+| `runtime.max_turns` | override `llm.max_turns` (v3 dùng 8) |
 | `runtime.batch_size` | dành cho batch loop tương lai; skeleton chạy tuần tự |
 | `runtime.hf_home` | cache HF, mặc định `.cache/huggingface` |
 

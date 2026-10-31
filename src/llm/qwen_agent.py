@@ -2,12 +2,21 @@
 
 The loop is deliberately small and explicit:
 
-1. Build a prompt containing the transcript, context and installed tools.
-2. Ask Qwen for one JSON action.
-3. Parse ``{"tool": ..., "arguments": ...}``; ground + validate + execute it.
-4. Append the tool result and continue until ``{"final": ...}`` or
-   ``max_turns`` is reached.
+1. Build the conversation (JSON prompt, or native Qwen3.5 tool template).
+2. Ask Qwen for a reply, which may contain several tool calls.
+3. Parse native XML / JSON calls; repair, ground, guard and validate each one.
+4. Execute only the valid calls, append their results, and continue until the
+   model replies without a call or ``max_turns`` is reached.
 5. Return ``env.get_tool_calls()`` and ``env.get_state_hash()``.
+
+The 57.94 pipeline's hard guards are ported here:
+
+* ``DROP_ARGS`` removes optional parameters the gold almost never passes;
+* ``IdGuard`` rejects invented ids and ids of the wrong kind;
+* rejected calls are returned to the model as feedback but never reach
+  ``env.call()``, so they cannot pollute the submission;
+* repeated ``(tool, arguments)`` calls return the cached result instead of
+  mutating the simulated state twice.
 
 Weights are resolved from ``tanlm/checkpoints/llm/`` by default.  When the
 directory is missing or incomplete and a ``repo_id`` is configured, the model is
@@ -17,8 +26,10 @@ dry-runs and unit tests never import torch / transformers.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -31,15 +42,40 @@ from ..utils.checkpoints import (
 )
 from ..utils.device import resolve_device
 from ..utils.paths import configure_hf_environment, resolve_project_path
+from ..validator.guards import IdGuard
 from ..validator.validator import ToolExecutor
 from .base import BaseAgent
-from .prompt import build_messages
+from .prompt import build_messages, build_native_messages, native_tool_schemas
 
-__all__ = ["QwenAgent", "parse_action"]
+__all__ = ["QwenAgent", "parse_action", "parse_turn"]
 
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+_CALL_RE = re.compile(r"<tool_call>(.*?)(?:</tool_call>|$)", re.DOTALL)
+_FUNC_RE = re.compile(r"<function=([^>\s]+)>(.*?)(?:</function>|$)", re.DOTALL)
+_PARAM_RE = re.compile(r"<parameter=([^>\s]+)>\n?(.*?)\n?</parameter>", re.DOTALL)
 
 Generator = Callable[[Sequence[dict[str, str]]], str]
+
+
+def _tool_payload(outcome: Any, native: bool) -> dict[str, Any]:
+    """Conversation payload for one executed/rejected tool call.
+
+    Native Qwen3.5 was trained with the raw tool result (``{"ok": true, ...}``),
+    so it must see exactly that.  The JSON-mode baseline keeps the richer
+    ``as_feedback`` wrapper used by the v2 pipeline.  A rejected call is
+    returned as ``{"ok": false, "error": "... (not executed)"}`` so it cannot be
+    mistaken for a successful result.
+    """
+
+    if not native:
+        return outcome.as_feedback()
+    if outcome.executed:
+        result = outcome.result
+        if isinstance(result, Mapping):
+            return dict(result)
+        return {"ok": False, "error": "tool returned no result"}
+    error = outcome.validation.error or "call rejected"
+    return {"ok": False, "error": f"{error} (not executed)"}
 
 #: Files required to load a causal-LM checkpoint offline.
 _REQUIRED_FILES = ("config.json", "tokenizer_config.json")
@@ -69,56 +105,6 @@ def _extract_json(text: str) -> Any:
     return None
 
 
-def parse_action(raw: str) -> dict[str, Any] | None:
-    """Parse one model action.
-
-    Supported shapes::
-
-        {"tool": "app.tool", "arguments": {...}}
-        {"name": "app.tool", "arguments": {...}}
-        {"final": "..."}
-        {"tool_calls": [{"function": {"name": "...", "arguments": "..."}}]}
-
-    Returns:
-        ``{"tool": ..., "arguments": {...}}``, ``{"final": ...}``, or ``None``
-        when the response is not valid JSON in a supported shape.
-    """
-
-    data = _extract_json(raw)
-    if not isinstance(data, dict):
-        return None
-
-    if "final" in data:
-        return {"final": str(data["final"])}
-
-    # OpenAI/Qwen native tool-call shape.
-    tool_calls = data.get("tool_calls")
-    if isinstance(tool_calls, list) and tool_calls:
-        first = tool_calls[0]
-        if isinstance(first, dict):
-            function = first.get("function")
-            if isinstance(function, dict):
-                name = function.get("name")
-                arguments = function.get("arguments") or {}
-                if isinstance(name, str) and name:
-                    return {
-                        "tool": name,
-                        "arguments": _coerce_arguments(arguments),
-                    }
-
-    tool = data.get("tool") or data.get("name") or data.get("action")
-    if isinstance(tool, dict):
-        tool = tool.get("name")
-    if isinstance(tool, str) and tool.strip():
-        return {
-            "tool": tool.strip(),
-            "arguments": _coerce_arguments(
-                data.get("arguments") or data.get("args") or {}
-            ),
-        }
-    return None
-
-
 def _coerce_arguments(value: Any) -> dict[str, Any]:
     """Normalize arguments that may be a dict or a JSON string."""
 
@@ -131,6 +117,188 @@ def _coerce_arguments(value: Any) -> dict[str, Any]:
             return {}
         return dict(decoded) if isinstance(decoded, Mapping) else {}
     return {}
+
+
+def _coerce_value(value: Any, spec: Mapping[str, Any] | None) -> Any:
+    """Convert one native XML parameter value using its JSON-schema type.
+
+    The Qwen chat template writes every parameter as text.  Strings stay raw;
+    numbers, booleans, arrays and objects are parsed back with ``json.loads``
+    (then ``ast.literal_eval`` for the template's Python-style rendering).
+    """
+
+    if not isinstance(value, str):
+        return value
+    if (spec or {}).get("type") == "string":
+        return value
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        pass
+    try:
+        return ast.literal_eval(value)
+    except (ValueError, SyntaxError):
+        return value
+
+
+def _schema_properties(
+    tool_name: str,
+    schemas: Mapping[str, Any] | None,
+) -> Mapping[str, Any]:
+    """Return ``parameters.properties`` for a tool schema, or an empty map."""
+
+    if not schemas:
+        return {}
+    schema = schemas.get(tool_name)
+    if not isinstance(schema, Mapping):
+        return {}
+    function = schema.get("function")
+    if not isinstance(function, Mapping):
+        return {}
+    parameters = function.get("parameters")
+    if not isinstance(parameters, Mapping):
+        return {}
+    properties = parameters.get("properties")
+    return properties if isinstance(properties, Mapping) else {}
+
+
+def _call_from_item(item: Any) -> dict[str, Any] | None:
+    """Convert one OpenAI/Qwen call object to ``{"tool", "arguments"}``."""
+
+    if not isinstance(item, Mapping):
+        return None
+    function = item.get("function")
+    if isinstance(function, Mapping):
+        name = function.get("name")
+        arguments = function.get("arguments") or {}
+    else:
+        name = item.get("tool") or item.get("name") or item.get("action")
+        if isinstance(name, Mapping):
+            name = name.get("name")
+        arguments = item.get("arguments") or item.get("args") or {}
+    if isinstance(name, str) and name.strip():
+        return {
+            "tool": name.strip(),
+            "arguments": _coerce_arguments(arguments),
+        }
+    return None
+
+
+def _calls_from_json(data: Any) -> list[dict[str, Any]]:
+    """Extract every call from a JSON object/list in a supported shape."""
+
+    if isinstance(data, list):
+        return [
+            call
+            for item in data
+            if (call := _call_from_item(item)) is not None
+        ]
+    if not isinstance(data, Mapping):
+        return []
+
+    tool_calls = data.get("tool_calls")
+    if isinstance(tool_calls, list) and tool_calls:
+        return [
+            call
+            for item in tool_calls
+            if (call := _call_from_item(item)) is not None
+        ]
+
+    call = _call_from_item(data)
+    return [call] if call is not None else []
+
+
+def parse_turn(
+    raw: str,
+    schemas: Mapping[str, Any] | None = None,
+) -> tuple[str, list[dict[str, Any]], str | None]:
+    """Parse one model reply into ``(reply, calls, final)``.
+
+    Native Qwen3.5 XML is tried first::
+
+        <tool_call>
+        <function=calendar.list_events>
+        <parameter=date_from>
+        2026-11-01
+        </parameter>
+        </function>
+        </tool_call>
+
+    A single reply may contain several ``<tool_call>`` blocks.  JSON shapes are
+    accepted as a fallback (``{"tool_calls": [...]}``, ``{"tool": ...}`` or a
+    bare list of calls), as is a JSON object inside ``<tool_call>``.
+
+    Args:
+        raw: Decoded model output for one turn.
+        schemas: ``{tool_name: function_schema}`` used to type XML parameters.
+
+    Returns:
+        ``reply`` text before the first call, a list of
+        ``{"tool": ..., "arguments": {...}}`` calls, and a final answer when
+        the model ended the loop.
+    """
+
+    if not raw or not raw.strip():
+        return "", [], None
+
+    calls: list[dict[str, Any]] = []
+    for body in _CALL_RE.findall(raw):
+        function = _FUNC_RE.search(body)
+        if function:
+            name = function.group(1).strip()
+            properties = _schema_properties(name, schemas)
+            arguments: dict[str, Any] = {}
+            for key, value in _PARAM_RE.findall(function.group(2)):
+                arguments[key] = _coerce_value(value, properties.get(key))
+            calls.append({"tool": name, "arguments": arguments})
+            continue
+
+        data = _extract_json(body)
+        if isinstance(data, Mapping) and "final" in data:
+            final = str(data["final"])
+            return final, [], final
+        calls.extend(_calls_from_json(data))
+
+    if calls:
+        reply = raw.split("<tool_call>", 1)[0].strip()
+        return reply, calls, None
+
+    data = _extract_json(raw)
+    if isinstance(data, Mapping) and "final" in data:
+        final = str(data["final"])
+        return final, [], final
+    if isinstance(data, (Mapping, list)):
+        calls = _calls_from_json(data)
+        if calls:
+            reply = ""
+            if isinstance(data, Mapping):
+                reply = str(data.get("reply") or data.get("content") or "").strip()
+            return reply, calls, None
+
+    return raw.strip(), [], None
+
+
+def parse_action(raw: str) -> dict[str, Any] | None:
+    """Parse one model action (backward-compatible helper).
+
+    Supported shapes::
+
+        {"tool": "app.tool", "arguments": {...}}
+        {"name": "app.tool", "arguments": {...}}
+        {"final": "..."}
+        {"tool_calls": [{"function": {"name": "...", "arguments": "..."}}]}
+
+    Returns:
+        The first ``{"tool": ..., "arguments": {...}}``, ``{"final": ...}``, or
+        ``None`` when the response is not a supported call/final shape.
+    """
+
+    _, calls, final = parse_turn(raw)
+    if final is not None:
+        return {"final": final}
+    if calls:
+        return calls[0]
+    return None
 
 
 class QwenAgent(BaseAgent):
@@ -146,14 +314,19 @@ class QwenAgent(BaseAgent):
         revision: Hub branch/tag/commit.
         local_files_only: Never contact the Hub.
         device: ``cpu``, ``cuda``, ``cuda:0`` or ``auto``.
-        max_turns: Maximum number of tool-calling turns.
+        max_turns: Maximum number of tool-calling turns (default 8).
         temperature: Sampling temperature; ``0`` means greedy decoding.
         max_new_tokens: Generation budget per turn.
+        max_seconds: Soft LLM budget per sample (0 = no budget).  The loop
+            stops before starting another turn when the budget is exhausted.
         catalog: Split tool catalog used by the prompt and validator.
-        validator_config: Grounding / drop-args / repair flags.
+        validator_config: Grounding / DROP_ARGS / id-guard / repair flags.
         generator: Optional callable ``messages -> text`` for tests.  When
             provided, no model is loaded.
-        use_native_tool_calling: Reserved for the tokenizer's tool template.
+        use_native_tool_calling: Pass the sample's tool schemas to the
+            tokenizer chat template and parse Qwen3.5 XML calls.  Required for
+            the Qwen3.5 SFT checkpoint; keep ``False`` for the Qwen2.5 JSON
+            baseline.
         hf_home: Hugging Face cache root (defaults to
             ``tanlm/.cache/huggingface``).
         token: Hub token; defaults to ``$HF_TOKEN``.
@@ -184,9 +357,10 @@ class QwenAgent(BaseAgent):
         revision: str = "",
         local_files_only: bool = False,
         device: str = "cpu",
-        max_turns: int = 6,
+        max_turns: int = 8,
         temperature: float = 0.0,
         max_new_tokens: int = 512,
+        max_seconds: float = 0.0,
         catalog: Mapping[str, Any] | None = None,
         validator_config: ValidatorConfig | None = None,
         generator: Generator | None = None,
@@ -223,6 +397,7 @@ class QwenAgent(BaseAgent):
         self.max_turns = max_turns
         self.temperature = temperature
         self.max_new_tokens = max_new_tokens
+        self.max_seconds = max(0.0, float(max_seconds or 0.0))
         self.catalog = catalog
         self.validator_config = validator_config or ValidatorConfig()
         self.generator = generator
@@ -417,8 +592,17 @@ class QwenAgent(BaseAgent):
     # ------------------------------------------------------------------
     # Generation
     # ------------------------------------------------------------------
-    def _generate(self, messages: Sequence[dict[str, str]]) -> str:
-        """Generate one assistant message."""
+    def _generate(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        max_time: float | None = None,
+    ) -> str:
+        """Generate one assistant message, optionally with native tools.
+
+        ``max_time`` is a wall-clock cap forwarded to ``model.generate`` so one
+        slow turn cannot blow the per-sample budget.
+        """
 
         if self.generator is not None:
             return self.generator(messages)
@@ -430,24 +614,57 @@ class QwenAgent(BaseAgent):
         import torch  # type: ignore[import-not-found]
 
         template_kwargs: dict[str, Any] = {}
+        if tools:
+            template_kwargs["tools"] = list(tools)
         if self.enable_thinking is not None:
             template_kwargs["enable_thinking"] = self.enable_thinking
 
-        prompt = self._tokenizer.apply_chat_template(
-            list(messages),
-            tokenize=False,
-            add_generation_prompt=True,
-            **template_kwargs,
-        )
+        try:
+            prompt = self._tokenizer.apply_chat_template(
+                list(messages),
+                tokenize=False,
+                add_generation_prompt=True,
+                **template_kwargs,
+            )
+        except TypeError:
+            if tools:
+                raise RuntimeError(
+                    "This tokenizer chat template does not support tools=...; "
+                    "native tool calling requires a Qwen3.5-style template."
+                )
+            template_kwargs.pop("enable_thinking", None)
+            prompt = self._tokenizer.apply_chat_template(
+                list(messages),
+                tokenize=False,
+                add_generation_prompt=True,
+                **template_kwargs,
+            )
+
         inputs = self._tokenizer(prompt, return_tensors="pt")
         model_device = getattr(self._model, "device", self.device)
         inputs = {key: value.to(model_device) for key, value in inputs.items()}
+
+        # Qwen3.5 ends an assistant turn with <|im_end|>; older checkpoints may
+        # use <|endoftext|>.  Pass both so generation never runs into the next
+        # synthetic turn.
+        eos_ids: list[int] = []
+        unk_id = getattr(self._tokenizer, "unk_token_id", None)
+        for token in ("<|im_end|>", "<|endoftext|>"):
+            token_id = self._tokenizer.convert_tokens_to_ids(token)
+            if token_id is not None and token_id != unk_id:
+                eos_ids.append(int(token_id))
+        eos = self._tokenizer.eos_token_id
+        if isinstance(eos, (list, tuple)):
+            eos_ids.extend(int(item) for item in eos if item is not None)
+        elif eos is not None:
+            eos_ids.append(int(eos))
+        eos_ids = list(dict.fromkeys(eos_ids))
 
         generation_kwargs: dict[str, Any] = {
             "max_new_tokens": self.max_new_tokens,
             "do_sample": self.temperature > 0,
             "pad_token_id": self._tokenizer.pad_token_id,
-            "eos_token_id": self._tokenizer.eos_token_id,
+            "eos_token_id": eos_ids or None,
         }
         if self.temperature > 0:
             generation_kwargs["temperature"] = self.temperature
@@ -456,6 +673,8 @@ class QwenAgent(BaseAgent):
             generation_kwargs["repetition_penalty"] = float(
                 self.options["repetition_penalty"]
             )
+        if max_time is not None and max_time > 0:
+            generation_kwargs["max_time"] = float(max_time)
 
         with torch.inference_mode():
             output = self._model.generate(**inputs, **generation_kwargs)
@@ -464,10 +683,14 @@ class QwenAgent(BaseAgent):
         new_tokens = output[0][prompt_length:]
         return self._tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
 
-    def generate(self, messages: Sequence[dict[str, str]]) -> str:
+    def generate(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[Mapping[str, Any]] | None = None,
+    ) -> str:
         """Public wrapper around :meth:`_generate` for smoke tests."""
 
-        return self._generate(messages)
+        return self._generate(messages, tools=tools)
 
     # ------------------------------------------------------------------
     # Agent loop
@@ -480,24 +703,56 @@ class QwenAgent(BaseAgent):
     ) -> tuple[ToolCalls, str]:
         """Run the ReAct loop and return the canonical submission fields."""
 
+        native = bool(self.use_native_tool_calling)
+        tools: list[dict[str, Any]] | None = None
+        schemas: dict[str, Any] | None = None
+        messages: list[dict[str, Any]]
+        if native:
+            if not self.catalog:
+                raise ValueError(
+                    "use_native_tool_calling requires the split tool catalog"
+                )
+            tools = native_tool_schemas(context, self.catalog)
+            schemas = {tool["function"]["name"]: tool for tool in tools}
+            messages = build_native_messages(transcript, context, self.catalog)
+        else:
+            messages = build_messages(transcript, context, self.catalog)
+
         executor = ToolExecutor(
             env,
             self.catalog,
             drop_empty_arguments=self.validator_config.drop_empty_arguments,
+            drop_optional_arguments=self.validator_config.drop_optional_arguments,
             ground_places=self.validator_config.ground_places,
             repair_tool_names=self.validator_config.repair_tool_names,
+            id_guard=IdGuard.from_context(context),
         )
-        messages = build_messages(transcript, context, self.catalog)
-        # Successful (tool, prepared-arguments) pairs.  Repeating one would
-        # mutate the simulated state twice (for example booking two rides), so
-        # the loop stops instead of executing the duplicate.
-        successful_calls: set[tuple[str, str]] = set()
+        # (tool, prepared-arguments) -> feedback.  A repeated call returns the
+        # earlier result instead of mutating the simulated state twice.
+        cache: dict[str, dict[str, Any]] = {}
+        started = time.perf_counter()
 
         for _ in range(self.max_turns):
-            raw = self._generate(messages)
-            action = parse_action(raw)
+            remaining: float | None = None
+            if self.max_seconds:
+                remaining = self.max_seconds - (time.perf_counter() - started)
+                if remaining <= 0:
+                    # Keep the calls already executed; a cut-off turn is not parsed.
+                    break
+            raw = self._generate(messages, tools=tools, max_time=remaining)
+            if native and "</think>" in raw:
+                # Qwen3.5 may still emit a thinking block; calls drafted inside
+                # the thoughts are not calls (reference behaviour).
+                raw = raw.rpartition("</think>")[2].strip()
+            reply, calls, final = parse_turn(raw, schemas)
 
-            if action is None:
+            if final is not None:
+                break
+
+            if not calls:
+                if native:
+                    # A native reply without a call is the final answer.
+                    break
                 messages.append({"role": "assistant", "content": raw})
                 messages.append(
                     {
@@ -511,47 +766,69 @@ class QwenAgent(BaseAgent):
                 )
                 continue
 
-            if "final" in action:
-                break
+            prepared: list[tuple[str, dict[str, Any], str]] = []
+            for call in calls:
+                tool_name, arguments = executor.prepare(
+                    str(call.get("tool") or ""),
+                    call.get("arguments") or {},
+                    context,
+                )
+                key = json.dumps(
+                    [tool_name, arguments],
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+                prepared.append((tool_name, arguments, key))
 
-            prepared_tool, prepared_arguments = executor.prepare(
-                action["tool"],
-                action.get("arguments") or {},
-                context,
-            )
-            signature = (
-                prepared_tool,
-                json.dumps(prepared_arguments, ensure_ascii=False, sort_keys=True),
-            )
-            if signature in successful_calls:
-                # Task already completed; do not execute the same mutation twice.
-                messages.append({"role": "assistant", "content": raw})
+            if native:
                 messages.append(
                     {
-                        "role": "user",
-                        "content": (
-                            "Tool này đã được gọi thành công với đúng tham số đó. "
-                            'Không gọi lại; trả về {"final": "..."} nếu đã xong.'
-                        ),
+                        "role": "assistant",
+                        "content": reply,
+                        "tool_calls": [
+                            {
+                                "type": "function",
+                                "function": {
+                                    "name": tool_name,
+                                    "arguments": arguments,
+                                },
+                            }
+                            for tool_name, arguments, _ in prepared
+                        ],
                     }
                 )
+            else:
+                messages.append({"role": "assistant", "content": raw})
+
+            all_repeated = True
+            for tool_name, arguments, key in prepared:
+                if key in cache:
+                    payload = cache[key]
+                else:
+                    all_repeated = False
+                    outcome = executor.call_prepared(tool_name, arguments)
+                    payload = _tool_payload(outcome, native)
+                    cache[key] = payload
+
+                if native:
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "content": json.dumps(payload, ensure_ascii=False),
+                        }
+                    )
+                else:
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": "Kết quả tool: "
+                            + json.dumps(payload, ensure_ascii=False),
+                        }
+                    )
+
+            if all_repeated:
+                # Nothing but repeats: the model is looping.  The cached
+                # results are already in the conversation; stop here.
                 break
-
-            outcome = executor.call(
-                action["tool"],
-                action.get("arguments") or {},
-                context,
-            )
-            if outcome.ok:
-                successful_calls.add(signature)
-
-            messages.append({"role": "assistant", "content": raw})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": "Kết quả tool: "
-                    + json.dumps(outcome.as_feedback(), ensure_ascii=False),
-                }
-            )
 
         return env.get_tool_calls(), env.get_state_hash()

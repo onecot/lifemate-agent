@@ -14,12 +14,16 @@ from typing import Any, Iterable, Mapping
 
 from ..types import ToolEnv, ToolResult
 from .grounding import Grounder, catalog_map
+from .guards import DROP_ARGS, IdGuard, drop_optional_arguments
 
 __all__ = [
+    "DROP_ARGS",
     "ExecutionResult",
+    "IdGuard",
     "ToolExecutor",
     "ValidationResult",
     "drop_empty_arguments",
+    "drop_optional_arguments",
     "repair_tool_name",
 ]
 
@@ -115,10 +119,14 @@ class ToolExecutor:
 
     Args:
         env: Session returned by ``zaic_tools.ToolEnv`` for this sample.
-        catalog: Split tool catalog, used for tool-name repair.
+        catalog: Split tool catalog, used for tool-name repair and DROP_ARGS.
         drop_empty_arguments: Remove blank optional arguments before validation.
+        drop_optional_arguments: Remove configured optional arguments that the
+            training gold almost never passes (``payment``, ``date_from`` ...).
         ground_places: Map place aliases from the sample context.
         repair_tool_names: Repair unambiguous tool-name typos.
+        id_guard: Optional :class:`~src.validator.guards.IdGuard`; when set,
+            every ``*_id`` argument is checked before ``env.validate()``.
     """
 
     def __init__(
@@ -127,14 +135,18 @@ class ToolExecutor:
         catalog: Mapping[str, Any] | None = None,
         *,
         drop_empty_arguments: bool = True,
+        drop_optional_arguments: bool = True,
         ground_places: bool = True,
         repair_tool_names: bool = True,
+        id_guard: IdGuard | None = None,
     ) -> None:
         self.env = env
         self.catalog = catalog_map(catalog)
         self.drop_empty = drop_empty_arguments
+        self.drop_optional = drop_optional_arguments
         self.grounder = Grounder(catalog) if ground_places else None
         self.repair_names = repair_tool_names
+        self.id_guard = id_guard
 
     def prepare(
         self,
@@ -142,7 +154,7 @@ class ToolExecutor:
         arguments: Mapping[str, Any] | None,
         context: Mapping[str, Any] | None = None,
     ) -> tuple[str, dict[str, Any]]:
-        """Apply tool-name repair, grounding and empty-argument removal."""
+        """Apply tool-name repair, grounding, DROP_ARGS and empty removal."""
 
         tool_name = tool.strip() if isinstance(tool, str) else str(tool)
         if self.repair_names and self.catalog:
@@ -151,6 +163,8 @@ class ToolExecutor:
         prepared = dict(arguments or {})
         if self.grounder is not None:
             prepared = self.grounder.ground(tool_name, prepared, context)
+        if self.drop_optional:
+            prepared = drop_optional_arguments(tool_name, prepared, self.catalog)
         if self.drop_empty:
             prepared = drop_empty_arguments(prepared)
         return tool_name, prepared
@@ -162,22 +176,53 @@ class ToolExecutor:
     ) -> ValidationResult:
         """Run ``env.validate()`` without executing anything."""
 
-        raw = self.env.validate(tool, dict(arguments or {}))
+        try:
+            raw = self.env.validate(tool, dict(arguments or {}))
+        except Exception as exc:  # noqa: BLE001 - feedback is better than a crash
+            return ValidationResult(
+                ok=False,
+                error=f"validate failed: {type(exc).__name__}: {exc}",
+            )
+        if not isinstance(raw, Mapping):
+            return ValidationResult(
+                ok=False,
+                error=f"validate returned {type(raw).__name__}, expected a mapping",
+            )
         error = raw.get("error")
         return ValidationResult(
             ok=bool(raw.get("ok")),
             error=str(error) if error else None,
         )
 
-    def call(
+    def call_prepared(
         self,
         tool: str,
         arguments: Mapping[str, Any] | None = None,
-        context: Mapping[str, Any] | None = None,
     ) -> ExecutionResult:
-        """Validate first, and call ``env.call()`` only when valid."""
+        """Guard, validate, then call an already-prepared tool call.
 
-        tool_name, prepared = self.prepare(tool, arguments, context)
+        ``prepare`` must have been applied first.  An id error or a schema error
+        is returned as feedback and **never** reaches ``env.call()``, so the
+        rejected call cannot appear in the submission.
+        """
+
+        tool_name = tool.strip() if isinstance(tool, str) else str(tool)
+        prepared = dict(arguments or {})
+
+        if self.id_guard is not None:
+            id_error = self.id_guard.check(prepared)
+            if id_error:
+                return ExecutionResult(
+                    tool=tool_name,
+                    arguments=prepared,
+                    validation=ValidationResult(
+                        ok=False,
+                        error=f"{id_error} (not executed)",
+                    ),
+                    result=None,
+                    executed=False,
+                )
+
         validation = self.validate(tool_name, prepared)
         if not validation.ok:
             return ExecutionResult(
@@ -188,7 +233,28 @@ class ToolExecutor:
                 executed=False,
             )
 
-        result = self.env.call(tool_name, prepared)
+        try:
+            raw_result = self.env.call(tool_name, prepared)
+        except Exception as exc:  # noqa: BLE001 - keep the batch/loop alive
+            return ExecutionResult(
+                tool=tool_name,
+                arguments=prepared,
+                validation=ValidationResult(
+                    ok=False,
+                    error=f"call failed: {type(exc).__name__}: {exc} (not executed)",
+                ),
+                result=None,
+                executed=False,
+            )
+
+        result: ToolResult = (
+            dict(raw_result)
+            if isinstance(raw_result, Mapping)
+            else {"ok": False, "error": f"tool returned {type(raw_result).__name__}"}
+        )
+        if self.id_guard is not None:
+            self.id_guard.add_value(result)
+
         return ExecutionResult(
             tool=tool_name,
             arguments=prepared,
@@ -196,6 +262,17 @@ class ToolExecutor:
             result=result,
             executed=True,
         )
+
+    def call(
+        self,
+        tool: str,
+        arguments: Mapping[str, Any] | None = None,
+        context: Mapping[str, Any] | None = None,
+    ) -> ExecutionResult:
+        """Prepare, validate first, and call ``env.call()`` only when valid."""
+
+        tool_name, prepared = self.prepare(tool, arguments, context)
+        return self.call_prepared(tool_name, prepared)
 
     def call_many(
         self,

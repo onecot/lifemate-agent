@@ -1,0 +1,79 @@
+# =============================================================================
+# v3: Qwen3.5-4B SFT + FileASR + native tool calling + hard guards
+#
+# ASR:
+#   - `file` reads tanlm/transcribe_public.jsonl (634 samples / 1,933 clips,
+#     including every history user turn).  History clips are looked up by the
+#     pipeline before the agent runs, so their latency is ~0.000 s.
+#   - A missing id/clip falls back to the fine-tuned ZipFormer checkpoint.
+#
+# LLM:
+#   - LoRA SFT of Qwen3.5-4B, merged into checkpoints/llm/qwen3.5_sft_v1/merged.
+#   - Native Qwen3.5 XML tool calls via the tokenizer chat template, matching
+#     the training formatter in train/qwen35_format.py.
+#
+# Guards:
+#   - DROP_ARGS removes optional parameters the gold almost never passes.
+#   - IdGuard rejects invented/wrong-kind ids before env.call().
+#   - Rejected calls are feedback to the LLM, never submission calls.
+#   - Repeated (tool, arguments) calls return the cached result.
+# =============================================================================
+
+asr:
+  name: file
+  transcribe_path: transcribe_public.jsonl
+  # Used only by the lazy fallback when the JSONL has no matching clip/id.
+  model_path: /path/to/workspace/team_asr/exp/asr/out/ft_zipformer_enhanced_lr0.0001_all/jit_script.pt
+  repo_id: ""
+  revision: ""
+  local_files_only: true
+  device: auto
+  sample_rate: 16000
+  language: vi
+  options:
+    fallback: zipformer
+    fallback_on_missing: true
+    bpe_path: checkpoints/asr/zipformer-150m-cr-ctc-rnnt-6000h/bpe.model
+    chunk_size: 1.0
+    num_mel_bins: 80
+    lowercase: true
+
+llm:
+  name: qwen
+  model_path: checkpoints/llm/qwen3.5_sft_v1/merged
+  adapter_path: ""
+  repo_id: ""
+  revision: ""
+  local_files_only: true
+  device: auto
+  max_turns: 8
+  temperature: 0.0
+  max_new_tokens: 768
+  # Soft budget: keep the calls already made instead of risking the 30 s limit.
+  # 28 s leaves ~2 s for ASR/parse on the 30 s rule; the transformers path is
+  # slower than the reference vLLM (public_0002 needs ~26 s for its first turn).
+  max_seconds: 28.0
+  options:
+    torch_dtype: auto
+    attn_implementation: sdpa
+    trust_remote_code: true
+    use_native_tool_calling: true
+    enable_thinking: false
+    merge_adapter: false
+
+validator:
+  drop_empty_arguments: true
+  # Port of the 57.94 DROP_ARGS table.
+  drop_optional_arguments: true
+  ground_places: true
+  repair_tool_names: true
+
+runtime:
+  split: public_test
+  dataset_root: Dataset
+  output_path: submission_public_v3_qwen35_sft.jsonl
+  batch_size: 1
+  dry_run_limit: 3
+  # v3 override; the factory also accepts llm.max_turns.
+  max_turns: 8
+  hf_home: .cache/huggingface

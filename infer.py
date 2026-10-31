@@ -254,15 +254,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.max_turns is not None or args.max_new_tokens is not None:
         llm_changes: dict[str, int] = {}
+        runtime = config.runtime
         if args.max_turns is not None:
             if args.max_turns < 1:
                 raise SystemExit("--max-turns must be at least 1")
             llm_changes["max_turns"] = args.max_turns
+            # runtime.max_turns overrides llm.max_turns in the factory.
+            runtime = replace(runtime, max_turns=args.max_turns)
         if args.max_new_tokens is not None:
             if args.max_new_tokens < 1:
                 raise SystemExit("--max-new-tokens must be at least 1")
             llm_changes["max_new_tokens"] = args.max_new_tokens
-        config = replace(config, llm=replace(config.llm, **llm_changes))
+        config = replace(
+            config,
+            llm=replace(config.llm, **llm_changes),
+            runtime=runtime,
+        )
 
     # Must run before transformers / huggingface_hub are imported.
     hf_home = configure_hf_environment(config.runtime.hf_home, force=True)
@@ -318,6 +325,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             "Note: runtime.batch_size is reserved for a future batched loop; "
             "samples are processed sequentially so each keeps its own ToolEnv."
         )
+
+    if not args.dry_run:
+        # Load weights before timing any sample: the first sample must not lose
+        # its LLM budget to a one-off model load (or hide a bad checkpoint).
+        for component in (pipeline.asr, pipeline.agent):
+            load = getattr(component, "load", None)
+            if not callable(load):
+                continue
+            print(f"Loading {type(component).__name__}...", flush=True)
+            try:
+                load()
+            except Exception as exc:
+                raise SystemExit(
+                    f"Cannot load {type(component).__name__}: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
 
     if not (args.latency_warn > 0):
         raise SystemExit("--latency-warn must be positive")

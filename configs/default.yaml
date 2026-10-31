@@ -39,9 +39,11 @@ llm:
   revision: ""
   local_files_only: false
   device: cpu
-  max_turns: 6
+  max_turns: 8
   temperature: 0.0
   max_new_tokens: 512
+  # Soft LLM budget per sample in seconds (0 = no budget).
+  max_seconds: 0.0
   options:
     # Use the tokenizer's native tool-calling template when available.
     use_native_tool_calling: false
@@ -49,6 +51,8 @@ llm:
 validator:
   # Remove empty optional arguments before env.validate().
   drop_empty_arguments: true
+  # Remove optional parameters the gold almost never passes (DROP_ARGS).
+  drop_optional_arguments: true
   # Map "nhà", "công ty", ... to home_address / work_address from context.
   ground_places: true
   # Repair small tool-name mistakes against the catalog (e.g. hyphen vs dot).
@@ -64,5 +68,7 @@ runtime:
   batch_size: 1
   # Number of samples used by --dry-run when --limit is not given.
   dry_run_limit: 3
+  # Optional override of llm.max_turns (v3 configs use 8).
+  # max_turns: 8
   # Hugging Face cache root, relative to tanlm/.
   hf_home: .cache/huggingface

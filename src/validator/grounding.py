@@ -43,6 +43,9 @@ PLACE_PARAMETERS = frozenset(
         "end_address",
         "from_address",
         "to_address",
+        # Search-by-area parameters (maps.search_place, bike_rental.find_bikes,
+        # parking.find): "gần nhà" -> the profile's home address.
+        "near",
     }
 )
 
@@ -53,6 +56,7 @@ _PLACE_ALIASES: dict[str, str] = {
     "ve nha": "home_address",
     "toi nha": "home_address",
     "nha rieng": "home_address",
+    "nha minh": "home_address",
     "nha cua toi": "home_address",
     "dia chi nha": "home_address",
     # work
@@ -63,11 +67,8 @@ _PLACE_ALIASES: dict[str, str] = {
     "noi lam viec": "work_address",
     "cong ty cua toi": "work_address",
     "dia chi cong ty": "work_address",
-    # city
-    "thanh pho": "city",
-    "tp": "city",
-    "tp hcm": "city",
-    "sai gon": "city",
+    # Explicit city names ("tp hcm", "sài gòn") are intentionally not remapped:
+    # the user named a different city than the profile's default.
 }
 
 _PROFILE_ARG_ALIASES: dict[str, tuple[str, ...]] = {

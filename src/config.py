@@ -57,9 +57,13 @@ class LLMConfig:
     revision: str = ""
     local_files_only: bool = False
     device: str = "cpu"
-    max_turns: int = 6
+    max_turns: int = 8
     temperature: float = 0.0
     max_new_tokens: int = 512
+    #: Soft LLM budget per sample in seconds (0 = no budget).  The loop stops
+    #: before starting another turn once the budget is exhausted, keeping the
+    #: calls already executed.  The 57.94 pipeline uses 22 s.
+    max_seconds: float = 0.0
     options: dict[str, Any] = field(default_factory=dict)
 
 
@@ -68,6 +72,8 @@ class ValidatorConfig:
     """Settings for the validate-before-call wrapper."""
 
     drop_empty_arguments: bool = True
+    #: Remove configured optional arguments the gold almost never passes.
+    drop_optional_arguments: bool = True
     ground_places: bool = True
     repair_tool_names: bool = True
 
@@ -81,6 +87,8 @@ class RuntimeConfig:
     output_path: str = "submission.jsonl"
     batch_size: int = 1
     dry_run_limit: int = 3
+    #: Optional override of ``llm.max_turns`` (kept for v3 configs).
+    max_turns: int | None = None
     #: Hugging Face cache root; relative paths are resolved from ``tanlm/``.
     hf_home: str = ".cache/huggingface"
 
@@ -124,6 +132,18 @@ def _integer(section: Mapping[str, Any], key: str, default: int) -> int:
     if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
         return int(value)
     raise ConfigError(f"'{key}' must be an integer, got {value!r}")
+
+
+def _optional_integer(
+    section: Mapping[str, Any],
+    key: str,
+    default: int | None = None,
+) -> int | None:
+    """Parse an optional integer; ``None``/absent keeps the default."""
+
+    if key not in section or section.get(key) is None:
+        return default
+    return _integer(section, key, default if default is not None else 0)
 
 
 def _floating(section: Mapping[str, Any], key: str, default: float) -> float:
@@ -201,24 +221,30 @@ def load_config(path: str | Path) -> AppConfig:
         revision=_string(llm_raw, "revision", ""),
         local_files_only=_boolean(llm_raw, "local_files_only", False),
         device=_string(llm_raw, "device", "cpu").strip().lower(),
-        max_turns=_integer(llm_raw, "max_turns", 6),
+        max_turns=_integer(llm_raw, "max_turns", 8),
         temperature=_floating(llm_raw, "temperature", 0.0),
         max_new_tokens=_integer(llm_raw, "max_new_tokens", 512),
+        max_seconds=_floating(llm_raw, "max_seconds", 0.0),
         options=_mapping(llm_raw, "options"),
     )
     validator = ValidatorConfig(
         drop_empty_arguments=_boolean(
             validator_raw, "drop_empty_arguments", True
         ),
+        drop_optional_arguments=_boolean(
+            validator_raw, "drop_optional_arguments", True
+        ),
         ground_places=_boolean(validator_raw, "ground_places", True),
         repair_tool_names=_boolean(validator_raw, "repair_tool_names", True),
     )
+    runtime_max_turns = _optional_integer(runtime_raw, "max_turns", None)
     runtime = RuntimeConfig(
         split=_string(runtime_raw, "split", "public_test"),
         dataset_root=_string(runtime_raw, "dataset_root", "Dataset"),
         output_path=_string(runtime_raw, "output_path", "submission.jsonl"),
         batch_size=_integer(runtime_raw, "batch_size", 1),
         dry_run_limit=_integer(runtime_raw, "dry_run_limit", 3),
+        max_turns=runtime_max_turns,
         hf_home=_string(runtime_raw, "hf_home", ".cache/huggingface"),
     )
 
@@ -230,10 +256,14 @@ def load_config(path: str | Path) -> AppConfig:
         )
     if llm.max_turns < 1:
         raise ConfigError("'llm.max_turns' must be at least 1")
+    if runtime.max_turns is not None and runtime.max_turns < 1:
+        raise ConfigError("'runtime.max_turns' must be at least 1")
     if llm.temperature < 0:
         raise ConfigError("'llm.temperature' must be non-negative")
     if llm.max_new_tokens < 1:
         raise ConfigError("'llm.max_new_tokens' must be at least 1")
+    if llm.max_seconds < 0:
+        raise ConfigError("'llm.max_seconds' must be non-negative")
     if runtime.batch_size < 1:
         raise ConfigError("'runtime.batch_size' must be at least 1")
     if runtime.dry_run_limit < 0:
