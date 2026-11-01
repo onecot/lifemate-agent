@@ -77,6 +77,9 @@ class ValidatorConfig:
     drop_empty_arguments: bool = True
     #: Remove configured optional arguments the gold almost never passes.
     drop_optional_arguments: bool = True
+    #: If false, DROP_ARGS removes every configured optional argument unless
+    #: the catalog marks it required. Used for the v3-policy ablation arm.
+    drop_optional_arguments_if_mentioned: bool = True
     ground_places: bool = True
     repair_tool_names: bool = True
 
@@ -250,6 +253,9 @@ def load_config(path: str | Path) -> AppConfig:
         ),
         drop_optional_arguments=_boolean(
             validator_raw, "drop_optional_arguments", True
+        ),
+        drop_optional_arguments_if_mentioned=_boolean(
+            validator_raw, "drop_optional_arguments_if_mentioned", True
         ),
         ground_places=_boolean(validator_raw, "ground_places", True),
         repair_tool_names=_boolean(validator_raw, "repair_tool_names", True),

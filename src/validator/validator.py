@@ -147,6 +147,7 @@ class ToolExecutor:
         *,
         drop_empty_arguments: bool = True,
         drop_optional_arguments: bool = True,
+        drop_optional_arguments_if_mentioned: bool = True,
         ground_places: bool = True,
         repair_tool_names: bool = True,
         id_guard: IdGuard | None = None,
@@ -155,6 +156,7 @@ class ToolExecutor:
         self.catalog = catalog_map(catalog)
         self.drop_empty = drop_empty_arguments
         self.drop_optional = drop_optional_arguments
+        self.preserve_mentioned_optional = drop_optional_arguments_if_mentioned
         self.grounder = Grounder(catalog) if ground_places else None
         self.repair_names = repair_tool_names
         self.id_guard = id_guard
@@ -205,6 +207,7 @@ class ToolExecutor:
                 self.catalog,
                 utterance=utterance,
                 context=context,
+                preserve_when_mentioned=self.preserve_mentioned_optional,
             )
             prepared = drop_optional_arguments(
                 tool_name,
@@ -212,6 +215,7 @@ class ToolExecutor:
                 self.catalog,
                 utterance=utterance,
                 context=context,
+                preserve_when_mentioned=self.preserve_mentioned_optional,
             )
         if self.drop_empty:
             prepared = drop_empty_arguments(prepared)

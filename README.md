@@ -8,7 +8,7 @@ thay thế bằng implementation thật mà không sửa `infer.py`.
 
 ```
 tanlm/
-├── configs/                  # dummy, real (ZipFormer+Qwen2.5), SFT v2/v3, vLLM v4
+├── configs/                  # dummy, real, SFT v2/v3, vLLM v4, ablation dev A/B/C/D
 ├── checkpoints/              # weights thật (gitignored)
 ├── .cache/huggingface/       # HF_HOME mặc định (gitignored)
 ├── outputs/                  # submission, trace, log (gitignored)
@@ -18,6 +18,9 @@ tanlm/
 │   ├── eval_local.py         # chấm State Hash / P-R-F1 trên train/dev
 │   ├── prepare_dev_eval.py   # dựng dev 219 mẫu gold-text
 │   ├── prepare_mtp_checkpoint.py  # khôi phục mtp.* cho vLLM MTP2
+│   ├── run_dev_ablation.sh   # ma trận A/B/C/D trên dev 219
+│   ├── retry_vllm_ablation.sh  # retry riêng 2 arm vLLM
+│   ├── summarize_ablation.py # tổng hợp score/lỗi/latency theo arm
 │   └── wait_and_export.sh    # chờ SFT xong rồi merge adapter
 ├── train/
 │   ├── sft_qwen35.py         # LoRA SFT Qwen3.5 (native tool format)
@@ -318,8 +321,7 @@ trạng thái quyền đọc và bảng so sánh nằm trong
 - Hard guards: `DROP_ARGS`, `IdGuard`, validate-before-call, cache call lặp.
 - Kiểm chứng parity prompt/tool schema với formatter huấn luyện và audit guard
   trên toàn bộ gold train: `reports/v3_agent_validation.md`.
-- Test: `python -m unittest discover -s tests -v` (39 test: agent, guard,
-  context guard, vLLM config, progress).
+- Test: `python -m unittest discover -s tests -v` (44 test: agent, guard, context guard, ablation policy, vLLM config, progress).
 
 ### 9. v4: vLLM + MTP2 speculative decoding
 
@@ -337,8 +339,9 @@ trạng thái quyền đọc và bảng so sánh nằm trong
   Script thêm shard MTP thứ ba, giữ nguyên bytes của hai shard text và backup
   index cũ thành `model.safetensors.index.json.pre_mtp`.
 - Serving: `vllm 0.32`, `enable_prefix_caching=True`,
-  `gpu_memory_utilization=0.45` (agent tự hạ theo VRAM trống, chừa 1 GiB cho
-  CUDA context), `speculative_config={"method": "mtp",
+  `gpu_memory_utilization=0.45` (agent tự hạ theo VRAM trống;
+  `gpu_memory_reserve_gib=1.5` mặc định, hạ 0.75 khi GPU bận),
+  `speculative_config={"method": "mtp",
   "num_speculative_tokens": 2}`, `enforce_eager=True` để tránh OOM CUDA graph
   trên GPU chia sẻ.
 - Smoke:
@@ -354,6 +357,28 @@ trạng thái quyền đọc và bảng so sánh nằm trong
   `outputs/trace_public_v4_vllm.jsonl`. Bản nộp copy ra root
   (`submission_public_v4_vllm.jsonl`); `infer.py` ghi vào `outputs/` theo
   `runtime.output_path`.
+
+### 10. Ablation dev A/B/C/D (2026-11-01)
+
+Ma trận trên dev 219 mẫu (gold transcript), cùng model/8 turn/22s:
+
+| Arm | Backend | DROP_ARGS | Dev score | State hash | p50 / p95 |
+|---|---|---|---:|---:|---:|
+| A | transformers | v3 (bỏ vô điều kiện) | 54.07 | 63.93% | 19.49 / 24.30s |
+| B | transformers | v4 (giữ nếu user nói) | 54.13 | 63.93% | 19.63 / 24.23s |
+| C | vLLM + MTP2 | v4 | **65.75** | **75.80%** | 5.19 / 8.83s |
+| D | vLLM + MTP2 | v3 | 65.11 | 74.89% | 5.16 / 8.83s |
+
+Đọc kết quả: serving bundle +11 điểm trên dev; conditional `DROP_ARGS` +0.64
+(C vs D) và +0.06 (B vs A). Ma trận **không tách riêng MTP2** (C/D gộp cả
+prefix caching). Chi tiết + kế hoạch v5: `reports/v4_ablation_and_v5_plan.md`.
+
+- Config: `configs/ablation_dev_{A,B,C,D}.yaml`; bản `*_flexible.yaml` chỉ hạ
+  `gpu_memory_reserve_gib` xuống 0.75 khi GPU bận.
+- Chạy lại: `scripts/run_dev_ablation.sh` (A/B/C/D) hoặc
+  `RETRY_TAG=retry2 scripts/retry_vllm_ablation.sh` (chỉ C/D).
+- Tổng hợp: `python scripts/summarize_ablation.py` (tự chọn thư mục retry mới
+  nhất của mỗi arm, in JSONL kèm `artifact`).
 
 ## Lịch sử version & báo cáo
 
@@ -371,7 +396,8 @@ Báo cáo trong `reports/`:
 | File | Nội dung | Trạng thái |
 |---|---|---|
 | `submission_history.md` | Lịch sử nộp bài, latency, trace/guard summary | **Cập nhật đến v4** |
-| `v4_validation.md` | Review code + kiểm chứng số liệu v4 (vLLM/MTP2) | **Mới nhất** |
+| `v4_ablation_and_v5_plan.md` | Ablation dev A/B/C/D + alias + kế hoạch v5 | **Mới nhất** |
+| `v4_validation.md` | Review code + kiểm chứng số liệu v4 (vLLM/MTP2) | Review v4 |
 | `v3_agent_validation.md` | Parity prompt, audit guard, dev harness của v3 | Lịch sử (v3) |
 | `deep_pipeline_audit-codex.md` | Audit độc lập pipeline v3 | Lịch sử (v3) |
 | `deep_pipeline_audit-deepseek.md` | Audit độc lập pipeline v3 (chi tiết lỗi dev) | Lịch sử (v3) |
@@ -409,7 +435,9 @@ Báo cáo trong `reports/`:
 | `llm.options.speculative_method` | (vLLM) `mtp` hoặc `none` |
 | `llm.options.num_speculative_tokens` | (vLLM) số token draft, `2` = MTP2 |
 | `llm.options.enforce_eager` | (vLLM) tắt CUDA graph khi GPU chia sẻ |
+| `llm.options.gpu_memory_reserve_gib` | (vLLM) VRAM chừa lại khi tính utilization (mặc định 1.5) |
 | `validator.drop_optional_arguments` | bỏ tham số tuỳ chọn mà gold hiếm khi truyền (`DROP_ARGS`) |
+| `validator.drop_optional_arguments_if_mentioned` | giữ tham số nếu user đã nói (mặc định `true` = v4; `false` = policy v3, chỉ dùng cho ablation) |
 | `runtime.max_turns` | override `llm.max_turns`; nếu đặt, giá trị này thắng (v3/v4 dùng 8) |
 | `runtime.batch_size` | dành cho batch loop tương lai; skeleton chạy tuần tự |
 | `runtime.hf_home` | cache HF, mặc định `.cache/huggingface` |

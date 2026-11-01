@@ -1,0 +1,54 @@
+# Controlled Dev ablation C: vLLM v4 serving bundle + conditional v4 DROP_ARGS.
+asr:
+  name: file
+  transcribe_path: outputs/dev_eval/dev_transcribe.jsonl
+  model_path: ""
+  repo_id: ""
+  revision: ""
+  local_files_only: true
+  device: cpu
+  sample_rate: 16000
+  language: vi
+  options:
+    fallback: ""
+llm:
+  name: vllm
+  model_path: checkpoints/llm/qwen3.5_sft_v1/merged
+  adapter_path: ""
+  repo_id: ""
+  revision: ""
+  local_files_only: true
+  device: cuda
+  max_turns: 8
+  temperature: 0.0
+  max_new_tokens: 768
+  max_context_tokens: 16384
+  max_seconds: 22.0
+  options:
+    use_native_tool_calling: true
+    enable_thinking: false
+    dtype: bfloat16
+    gpu_memory_utilization: 0.45
+    max_model_len: 16384
+    enable_prefix_caching: true
+    enable_chunked_prefill: true
+    speculative_method: mtp
+    num_speculative_tokens: 2
+    enforce_eager: true
+    trust_remote_code: true
+    kv_cache_dtype: auto
+    tensor_parallel_size: 1
+validator:
+  drop_empty_arguments: true
+  drop_optional_arguments: true
+  drop_optional_arguments_if_mentioned: true
+  ground_places: true
+  repair_tool_names: true
+runtime:
+  split: dev
+  dataset_root: outputs/dev_eval
+  output_path: outputs/ablation/C_vllm_v4/submission.jsonl
+  batch_size: 1
+  dry_run_limit: 3
+  max_turns: 8
+  hf_home: .cache/huggingface

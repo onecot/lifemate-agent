@@ -970,6 +970,9 @@ class QwenAgent(BaseAgent):
             self.catalog,
             drop_empty_arguments=self.validator_config.drop_empty_arguments,
             drop_optional_arguments=self.validator_config.drop_optional_arguments,
+            drop_optional_arguments_if_mentioned=(
+                self.validator_config.drop_optional_arguments_if_mentioned
+            ),
             ground_places=self.validator_config.ground_places,
             repair_tool_names=self.validator_config.repair_tool_names,
             id_guard=IdGuard.from_context(context),
@@ -1043,6 +1046,8 @@ class QwenAgent(BaseAgent):
                     "vllm_generate_seconds",
                     "vllm_metrics",
                     "vllm_gpu_memory_utilization",
+                    "vllm_gpu_memory_reserve_gib",
+                    "vllm_max_model_len",
                 ):
                     if generation.get(key) is not None:
                         turn_detail[key] = generation[key]

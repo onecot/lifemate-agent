@@ -26,6 +26,7 @@ Example YAML::
         enable_thinking: false
         dtype: bfloat16
         gpu_memory_utilization: 0.45
+        gpu_memory_reserve_gib: 1.5
         max_model_len: 16384
         enable_prefix_caching: true
         speculative_method: mtp
@@ -34,6 +35,7 @@ Example YAML::
 
 from __future__ import annotations
 
+import math
 import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -56,6 +58,9 @@ class VLLMAgent(QwenAgent):
         dtype: vLLM weight dtype (``bfloat16`` recommended).
         gpu_memory_utilization: Fraction of GPU memory reserved by vLLM
             (default 0.45, leaving room for the ASR model on a shared GPU).
+        gpu_memory_reserve_gib: Free GPU memory to leave unused when deriving
+            the effective utilization from currently free VRAM. Lower values
+            allow vLLM to use more of a partially occupied GPU.
         max_model_len: vLLM context window; defaults to
             ``max_context_tokens``.
         enable_prefix_caching: Reuse the system prompt/tool-schema prefix
@@ -88,6 +93,7 @@ class VLLMAgent(QwenAgent):
         tokenizer_path: str = "",
         dtype: str = "bfloat16",
         gpu_memory_utilization: float = 0.45,
+        gpu_memory_reserve_gib: float = 1.5,
         max_model_len: int | None = None,
         enable_prefix_caching: bool = True,
         enable_chunked_prefill: bool = True,
@@ -141,6 +147,14 @@ class VLLMAgent(QwenAgent):
         self.tokenizer_path = tokenizer_path
         self.vllm_dtype = dtype
         self.gpu_memory_utilization = float(gpu_memory_utilization)
+        self.gpu_memory_reserve_gib = float(gpu_memory_reserve_gib)
+        if (
+            not math.isfinite(self.gpu_memory_reserve_gib)
+            or self.gpu_memory_reserve_gib < 0
+        ):
+            raise ValueError(
+                "gpu_memory_reserve_gib must be a finite non-negative number"
+            )
         self.max_model_len = int(max_model_len or max_context_tokens)
         self.enable_prefix_caching = bool(enable_prefix_caching)
         self.enable_chunked_prefill = bool(enable_chunked_prefill)
@@ -163,6 +177,8 @@ class VLLMAgent(QwenAgent):
         self._llm: Any = None
         self._vllm_load_seconds = 0.0
         self.effective_gpu_memory_utilization = self.gpu_memory_utilization
+        self.startup_gpu_free_gib: float | None = None
+        self.startup_gpu_total_gib: float | None = None
 
     # ------------------------------------------------------------------
     # Loading
@@ -172,8 +188,8 @@ class VLLMAgent(QwenAgent):
 
         The competition GPU is shared.  vLLM aborts if
         ``gpu_memory_utilization * total_vram`` exceeds the free memory at
-        startup, so keep the configured value as a ceiling and leave a small
-        reserve for the CUDA context / activation buffers.
+        startup, so keep the configured value as a ceiling and leave the
+        configured reserve for other GPU users and transient allocations.
         """
 
         try:
@@ -185,8 +201,17 @@ class VLLMAgent(QwenAgent):
         free, total = torch.cuda.mem_get_info()
         if total <= 0:
             return self.gpu_memory_utilization
-        reserve = 1536 * 1024 * 1024  # 1.5 GiB for CUDA contexts/activations
-        safe = max(0.20, (float(free) - reserve) / float(total))
+        gib = 1024**3
+        self.startup_gpu_free_gib = float(free) / gib
+        self.startup_gpu_total_gib = float(total) / gib
+        reserve = self.gpu_memory_reserve_gib * gib
+        safe = max(0.0, (float(free) - reserve) / float(total))
+        if safe <= 0:
+            raise RuntimeError(
+                "Insufficient free GPU memory for vLLM: "
+                f"{self.startup_gpu_free_gib:.2f} GiB free, "
+                f"{self.gpu_memory_reserve_gib:.2f} GiB reserve"
+            )
         return min(self.gpu_memory_utilization, safe)
 
     def _resolve_tokenizer_path(self, model_path: Any) -> Path:
@@ -279,6 +304,8 @@ class VLLMAgent(QwenAgent):
             "VLLMAgent: starting vLLM engine "
             f"(max_model_len={self.max_model_len}, "
             f"gpu_memory_utilization={effective_utilization:.3f}, "
+            f"gpu_memory_reserve_gib={self.gpu_memory_reserve_gib:.2f}, "
+            f"free_vram_gib={self.startup_gpu_free_gib}, "
             f"speculative={speculative or 'none'})...",
             flush=True,
         )
@@ -368,6 +395,8 @@ class VLLMAgent(QwenAgent):
         stats["vllm_gpu_memory_utilization"] = round(
             self.effective_gpu_memory_utilization, 4
         )
+        stats["vllm_gpu_memory_reserve_gib"] = self.gpu_memory_reserve_gib
+        stats["vllm_max_model_len"] = self.max_model_len
         metrics = getattr(result, "metrics", None)
         if metrics is not None:
             stats["vllm_metrics"] = {

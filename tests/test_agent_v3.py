@@ -42,6 +42,8 @@ from src.validator.grounding import ground_arguments  # noqa: E402
 from src.validator.guards import (  # noqa: E402
     DROP_ARGS,
     IdGuard,
+    PARAM_ALIASES,
+    argument_mentioned,
     drop_optional_arguments,
     optional_arguments_dropped,
 )
@@ -148,6 +150,46 @@ def xml_call(name: str, parameters: str = "") -> str:
     )
 
 
+class TestMentionAliases(unittest.TestCase):
+    def test_catalog_aliases_fold_accents_and_match_phrases(self) -> None:
+        cases = {
+            ("vehicle", "car4"): ["bốn chỗ", "4 chỗ", "ô tô bốn chỗ", "xe bốn chỗ"],
+            ("vehicle", "car7"): ["bảy chỗ", "7 chỗ", "ô tô bảy chỗ", "xe bảy chỗ"],
+            ("vehicle", "bike"): ["xe máy", "xe ôm"],
+            ("type", "tuition"): ["học phí", "tiền học"],
+            ("type", "tv"): ["truyền hình", "ti vi", "tv"],
+        }
+        for (key, value), phrases in cases.items():
+            for phrase in phrases:
+                with self.subTest(value=value, phrase=phrase):
+                    self.assertTrue(argument_mentioned(key, value, f"Tôi cần {phrase} nhé"))
+
+    def test_drop_policy_keeps_canonical_only_for_matching_mention(self) -> None:
+        cases = [
+            ("ride_hailing.get_quotes", "vehicle", "car4", "xe bốn chỗ"),
+            ("bill_payment.list_bills", "type", "tuition", "học phí"),
+            ("bill_payment.list_bills", "type", "tv", "truyền hình"),
+        ]
+        for tool_name, key, value, phrase in cases:
+            with self.subTest(value=value, phrase=phrase):
+                args = {key: value}
+                self.assertEqual(drop_optional_arguments(tool_name, args, utterance=phrase), args)
+                self.assertEqual(drop_optional_arguments(tool_name, args, utterance="xin chào"), {})
+
+    def test_wallet_aliases_keep_but_do_not_normalize_argument(self) -> None:
+        for phrase in ("momo", "zalopay", "vnpay", "ví điện tử"):
+            with self.subTest(phrase=phrase):
+                args = {"payment": "ewallet"}
+                self.assertEqual(drop_optional_arguments("ride_hailing.book", args, utterance=f"trả qua {phrase}"), args)
+        self.assertEqual(drop_optional_arguments("ride_hailing.book", {"payment": "momo"}, utterance="momo"), {"payment": "momo"})
+        self.assertFalse(argument_mentioned("payment", "momo", "ví điện tử"))
+
+    def test_ambiguous_machine_and_non_catalog_apartment_fee(self) -> None:
+        self.assertEqual(drop_optional_arguments("ride_hailing.get_quotes", {"vehicle": "bike"}, utterance="máy"), {})
+        self.assertNotIn("apartment_fee", repr(DROP_ARGS))
+        self.assertNotIn(("apartment_fee", "apartment_fee"), PARAM_ALIASES)
+
+
 class TestParseTurn(unittest.TestCase):
     def test_native_multi_call_and_types(self) -> None:
         schemas = {
@@ -236,6 +278,26 @@ class TestParseTurn(unittest.TestCase):
 
 
 class TestGuards(unittest.TestCase):
+    def test_unconditional_drop_policy_is_selectable(self) -> None:
+        kwargs = {
+            "utterance": "xe bốn chỗ",
+            "preserve_when_mentioned": False,
+        }
+        self.assertEqual(
+            drop_optional_arguments(
+                "ride_hailing.get_quotes", {"vehicle": "car4"}, **kwargs
+            ),
+            {},
+        )
+        self.assertEqual(
+            drop_optional_arguments(
+                "ride_hailing.get_quotes",
+                {"vehicle": "car4"},
+                utterance="xe bốn chỗ",
+            ),
+            {"vehicle": "car4"},
+        )
+
     def test_drop_args_respects_required(self) -> None:
         weather = tool(
             "weather.get_forecast",

@@ -404,6 +404,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.dry_run:
         # Load weights before timing any sample: the first sample must not lose
         # its LLM budget to a one-off model load (or hide a bad checkpoint).
+        model_startup_started = time.perf_counter()
         for component in (pipeline.asr, pipeline.agent):
             load = getattr(component, "load", None)
             if not callable(load):
@@ -416,6 +417,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     f"Cannot load {type(component).__name__}: "
                     f"{type(exc).__name__}: {exc}"
                 ) from exc
+        model_startup_seconds = time.perf_counter() - model_startup_started
+        print(f"Model startup / warm-up load: {model_startup_seconds:.3f}s", flush=True)
+    else:
+        model_startup_seconds = 0.0
 
     if not (args.latency_warn > 0):
         raise SystemExit("--latency-warn must be positive")
@@ -445,6 +450,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         env = ToolEnvFactory(split, sample_id, root=dataset_root)
         audio_path = split_root / str(item.get("audio") or "")
         result: Any = None
+        sample_started = time.perf_counter()
 
         try:
             result = pipeline.run(item, audio_path, env)
@@ -456,6 +462,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             trace = dict(result.trace or {})
             trace.setdefault("id", sample_id)
             trace.setdefault("stop_reason", "final")
+            trace["latency"] = {
+                "asr_seconds": result.asr_time,
+                "llm_seconds": result.llm_time,
+                "total_seconds": result.total_time,
+                "first_sample_warmup_candidate": index == 1,
+            }
+            trace["model_startup_seconds"] = model_startup_seconds
             trace_records.append(trace)
             status = f"{len(result.tool_calls)} tool call(s)"
             timings.append(
@@ -490,6 +503,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "id": sample_id,
                     "stop_reason": "error",
                     "error": f"{type(exc).__name__}: {exc}",
+                    "latency": {
+                        "total_seconds": time.perf_counter() - sample_started,
+                        "first_sample_warmup_candidate": index == 1,
+                    },
+                    "model_startup_seconds": model_startup_seconds,
                 }
             )
             trace.setdefault("turns", 0)

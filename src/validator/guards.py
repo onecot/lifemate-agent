@@ -91,7 +91,7 @@ DROP_ARGS: dict[str, frozenset[str]] = {
 #: value is kept when either the literal value or one of these phrases appears
 #: in the current utterance / user profile.
 VALUE_ALIASES: dict[str, tuple[str, ...]] = {
-    "ewallet": ("vi", "vi dien tu", "vi dien thoai", "tra bang vi", "ewallet", "momo", "zalopay"),
+    "ewallet": ("vi", "vi dien tu", "vi dien thoai", "tra bang vi", "ewallet", "momo", "zalopay", "vnpay"),
     "bank": ("ngan hang", "tai khoan", "chuyen khoan", "the ngan hang", "bank"),
     "cash": ("tien mat", "cash"),
     "business": ("thuong gia", "hang thuong gia", "business"),
@@ -115,7 +115,9 @@ VALUE_ALIASES: dict[str, tuple[str, ...]] = {
 #: Parameter-specific aliases take precedence over :data:`VALUE_ALIASES` so a
 #: generic word (for example "cao" in "Cao Nguyên") cannot keep a value.
 PARAM_ALIASES: dict[tuple[str, str], tuple[str, ...]] = {
-    ("payment", "ewallet"): ("vi", "vi dien tu", "vi dien thoai", "tra bang vi", "ewallet"),
+    # Mention aliases only retain the canonical enum argument. They never
+    # normalize a non-canonical value such as "momo" into "ewallet".
+    ("payment", "ewallet"): ("vi", "vi dien tu", "vi dien thoai", "tra bang vi", "ewallet", "momo", "zalopay", "vnpay"),
     ("payment", "bank"): ("ngan hang", "tai khoan", "chuyen khoan", "the ngan hang", "bank"),
     ("payment", "cash"): ("tien mat", "cash"),
     ("seat_class", "business"): ("thuong gia", "hang thuong gia", "business"),
@@ -145,6 +147,11 @@ PARAM_ALIASES: dict[tuple[str, str], tuple[str, ...]] = {
     ("type", "water"): ("nuoc", "hoa don nuoc"),
     ("type", "internet"): ("internet", "mang"),
     ("type", "phone"): ("dien thoai", "cuoc goi"),
+    ("vehicle", "car4"): ("bon cho", "4 cho", "o to bon cho", "xe bon cho"),
+    ("vehicle", "car7"): ("bay cho", "7 cho", "o to bay cho", "xe bay cho"),
+    ("vehicle", "bike"): ("xe may", "xe om"),
+    ("type", "tuition"): ("hoc phi", "tien hoc"),
+    ("type", "tv"): ("truyen hinh", "ti vi", "tv"),
     # ``floor`` values in the catalog are small integers.
     ("floor", "0"): ("tret", "tang 0", "duoi nha"),
     ("floor", "1"): ("tang 1", "tang duoi", "duoi nha", "lau 1"),
@@ -576,6 +583,7 @@ def optional_arguments_dropped(
     *,
     utterance: str = "",
     context: Mapping[str, Any] | None = None,
+    preserve_when_mentioned: bool = True,
 ) -> dict[str, Any]:
     """Return the optional arguments that would be dropped.
 
@@ -593,7 +601,10 @@ def optional_arguments_dropped(
         for key, value in prepared.items()
         if key in configured
         and key not in required
-        and not argument_mentioned(key, value, utterance, context)
+        and (
+            not preserve_when_mentioned
+            or not argument_mentioned(key, value, utterance, context)
+        )
     }
 
 
@@ -604,6 +615,7 @@ def drop_optional_arguments(
     *,
     utterance: str = "",
     context: Mapping[str, Any] | None = None,
+    preserve_when_mentioned: bool = True,
 ) -> dict[str, Any]:
     """Remove configured optional arguments that the user did not mention.
 
@@ -637,6 +649,7 @@ def drop_optional_arguments(
         catalog,
         utterance=utterance,
         context=context,
+        preserve_when_mentioned=preserve_when_mentioned,
     )
     return {key: value for key, value in prepared.items() if key not in dropped}
 

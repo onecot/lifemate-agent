@@ -166,6 +166,9 @@ def build_agent(
             catalog=catalog,
             drop_empty_arguments=drop_empty,
             drop_optional_arguments=config.validator.drop_optional_arguments,
+            drop_optional_arguments_if_mentioned=(
+                config.validator.drop_optional_arguments_if_mentioned
+            ),
             ground_places=config.validator.ground_places,
             repair_tool_names=config.validator.repair_tool_names,
             **options,

@@ -1,0 +1,47 @@
+# Controlled Dev ablation A: Transformers + unconditional v3 DROP_ARGS.
+asr:
+  name: file
+  transcribe_path: outputs/dev_eval/dev_transcribe.jsonl
+  model_path: ""
+  repo_id: ""
+  revision: ""
+  local_files_only: true
+  device: cpu
+  sample_rate: 16000
+  language: vi
+  options:
+    fallback: ""
+llm:
+  name: qwen
+  model_path: checkpoints/llm/qwen3.5_sft_v1/merged
+  adapter_path: ""
+  repo_id: ""
+  revision: ""
+  local_files_only: true
+  device: auto
+  max_turns: 8
+  temperature: 0.0
+  max_new_tokens: 768
+  max_context_tokens: 16384
+  max_seconds: 22.0
+  options:
+    torch_dtype: auto
+    attn_implementation: sdpa
+    trust_remote_code: true
+    use_native_tool_calling: true
+    enable_thinking: false
+    merge_adapter: false
+validator:
+  drop_empty_arguments: true
+  drop_optional_arguments: true
+  drop_optional_arguments_if_mentioned: false
+  ground_places: true
+  repair_tool_names: true
+runtime:
+  split: dev
+  dataset_root: outputs/dev_eval
+  output_path: outputs/ablation/A_transformers_v3/submission.jsonl
+  batch_size: 1
+  dry_run_limit: 3
+  max_turns: 8
+  hf_home: .cache/huggingface
