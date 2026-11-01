@@ -8,47 +8,33 @@ thay thế bằng implementation thật mà không sửa `infer.py`.
 
 ```
 tanlm/
-├── configs/
-│   ├── default.yaml          # dummy, chạy dry-run ngay
-│   ├── experiment_real.yaml  # ZipFormer + Qwen2.5 base
-│   ├── exp_base_best_asr.yaml
-│   ├── exp_hienpd_sft.yaml
-│   ├── exp_duytk_sft.yaml
-│   ├── exp_nguyentl_sft.yaml
-│   └── exp_file_asr_nguyentl.yaml
+├── configs/                  # dummy, real (ZipFormer+Qwen2.5), SFT v2/v3, vLLM v4
 ├── checkpoints/              # weights thật (gitignored)
-│   ├── asr/
-│   └── llm/
 ├── .cache/huggingface/       # HF_HOME mặc định (gitignored)
+├── outputs/                  # submission, trace, log (gitignored)
 ├── scripts/
 │   ├── download_models.py    # tải weights vào checkpoints/
 │   ├── check_models.py       # load thử ASR/LLM
-│   └── eval_local.py         # chấm State Hash / P-R-F1 trên train hoặc val
+│   ├── eval_local.py         # chấm State Hash / P-R-F1 trên train/dev
+│   ├── prepare_dev_eval.py   # dựng dev 219 mẫu gold-text
+│   ├── prepare_mtp_checkpoint.py  # khôi phục mtp.* cho vLLM MTP2
+│   └── wait_and_export.sh    # chờ SFT xong rồi merge adapter
+├── train/
+│   ├── sft_qwen35.py         # LoRA SFT Qwen3.5 (native tool format)
+│   ├── qwen35_format.py      # formatter dùng chung với inference
+│   ├── export_model.py       # merge adapter -> merged/
+│   └── launch_sft.sh         # wrapper nohup cho SFT
+├── tests/                    # unittest: agent, guard, context, progress
+├── reports/                  # audit, validation, lịch sử submission
 ├── src/
 │   ├── types.py              # ToolEnv Protocol + type aliases
 │   ├── config.py             # YAML -> typed dataclasses
 │   ├── factory.py            # config -> ASR / Agent / Pipeline
 │   ├── pipeline.py           # LifeMatePipeline: ASR -> Agent -> tools
-│   ├── asr/
-│   │   ├── base.py           # BaseASR.transcribe(audio_path, sample_id=None)
-│   │   ├── dummy.py          # DummyASR (dry-run)
-│   │   ├── file_asr.py       # FileASR: tra cứu transcribe*.jsonl
-│   │   └── zipformer_asr.py  # ZipFormer TorchScript + RNNT greedy
-│   ├── llm/
-│   │   ├── base.py           # BaseAgent.run(transcript, context, env) -> (calls, hash)
-│   │   ├── dummy.py          # DummyAgent (dry-run)
-│   │   ├── qwen_agent.py     # Qwen + ReAct/tool loop
-│   │   └── prompt.py         # prompt templates
-│   ├── validator/
-│   │   ├── validator.py      # validate trước env.call(), drop-args, repair tên tool
-│   │   └── grounding.py      # map "nhà"/"công ty"/ID từ context
-│   └── utils/
-│       ├── checkpoints.py    # resolve / tải checkpoint
-│       ├── paths.py          # HF_HOME, PROJECT_ROOT, checkpoints/
-│       ├── context.py        # đọc installed_apps / user_profile
-│       ├── device.py         # auto -> cuda/cpu
-│       ├── io.py             # JSON / JSONL
-│       └── yaml_lite.py      # YAML loader không cần PyYAML
+│   ├── asr/                  # base, dummy, file_asr, zipformer_asr
+│   ├── llm/                  # base, dummy, qwen_agent, vllm_agent, prompt
+│   ├── validator/            # validator, guards, grounding
+│   └── utils/                # checkpoints, paths, context, device, io, progress, yaml_lite
 ├── infer.py                  # entry point, một ToolEnv cho mỗi sample
 ├── env.sh                    # export HF_HOME cho shell
 └── README.md
@@ -266,7 +252,11 @@ PYTHONDONTWRITEBYTECODE=1 $PY infer.py \
   (mặc định 25).
 - Cuối run in Mean, Median (p50), p95 và ASR/LLM mean.
 - Sample đầu tiên có thể cao hơn vì bao gồm thời gian lazy-load ASR/LLM.
-- Nếu môi trường không có `tqdm`, script tự fallback về log `[i/N]`.
+- Nếu môi trường không có `tqdm`, script tự fallback về log `[i/N]` (không có
+  ký tự `\r` khi redirect ra file).
+- `--trace-output PATH`: ghi trace từng sample (mặc định `outputs/trace.jsonl`);
+  trace có `stop_reason`, prompt/generated tokens từng turn, rejected calls,
+  dropped args, cache hit, context trim và metrics vLLM/MTP.
 
 ### 6. Đánh giá local trên train/validation
 
@@ -328,7 +318,69 @@ trạng thái quyền đọc và bảng so sánh nằm trong
 - Hard guards: `DROP_ARGS`, `IdGuard`, validate-before-call, cache call lặp.
 - Kiểm chứng parity prompt/tool schema với formatter huấn luyện và audit guard
   trên toàn bộ gold train: `reports/v3_agent_validation.md`.
-- Test: `python -m unittest discover -s tests -v` (17 test).
+- Test: `python -m unittest discover -s tests -v` (39 test: agent, guard,
+  context guard, vLLM config, progress).
+
+### 9. v4: vLLM + MTP2 speculative decoding
+
+- Config: `configs/exp_v4_vllm.yaml` (FileASR, native tool calling, 8 turns,
+  cùng Guard P0 và trace như v3).
+- Runtime: Python 3.12 vLLM env
+  `env/vllm-py312/cpython-3.12.12-linux-x86_64-gnu/bin/python`.
+- MTP head: bản merge v3 được tạo bằng `AutoModelForCausalLM` nên thiếu
+  `mtp.*`. Chạy một lần:
+  ```bash
+  env/vllm-py312/cpython-3.12.12-linux-x86_64-gnu/bin/python \
+    scripts/prepare_mtp_checkpoint.py \
+    --checkpoint checkpoints/llm/qwen3.5_sft_v1/merged
+  ```
+  Script thêm shard MTP thứ ba, giữ nguyên bytes của hai shard text và backup
+  index cũ thành `model.safetensors.index.json.pre_mtp`.
+- Serving: `vllm 0.32`, `enable_prefix_caching=True`,
+  `gpu_memory_utilization=0.45` (agent tự hạ theo VRAM trống, chừa 1 GiB cho
+  CUDA context), `speculative_config={"method": "mtp",
+  "num_speculative_tokens": 2}`, `enforce_eager=True` để tránh OOM CUDA graph
+  trên GPU chia sẻ.
+- Smoke:
+  ```bash
+  env/vllm-py312/cpython-3.12.12-linux-x86_64-gnu/bin/python \
+    infer.py --config configs/exp_v4_vllm.yaml --limit 3
+  ```
+  Trace chi tiết ghi ở `outputs/trace.jsonl` (prompt tokens từng turn,
+  `stop_reason`, rejected calls, dropped args, cache hit, MTP metrics).
+- **Public Test v4: 58.91000 / 100** (full 634, 0 failed). Latency: mean
+  **4.715s**, median **4.324s**, p95 **8.446s**, max **12.557s**; 0 sample
+  ≥25s. Log: `outputs/log_public_v4_vllm.txt`, trace:
+  `outputs/trace_public_v4_vllm.jsonl`. Bản nộp copy ra root
+  (`submission_public_v4_vllm.jsonl`); `infer.py` ghi vào `outputs/` theo
+  `runtime.output_path`.
+
+## Lịch sử version & báo cáo
+
+| Version | Config | Public score | Ghi chú |
+|---|---|---:|---|
+| v1 | `configs/exp_nguyentl_sft.yaml` | 21.66000 | ZipFormer FT + Qwen2.5-3B SFT |
+| v2 | `configs/exp_file_asr_nguyentl.yaml` | 21.77000 | FileASR, cùng LLM v1 |
+| v3 | `configs/exp_v3_qwen35_sft.yaml` | 57.62000 | Qwen3.5-4B SFT, native tools, guards |
+| **v4** | `configs/exp_v4_vllm.yaml` | **58.91000** | vLLM + MTP2, latency p50 4.324s |
+
+Chi tiết từng lần nộp và artifact: `reports/submission_history.md`.
+
+Báo cáo trong `reports/`:
+
+| File | Nội dung | Trạng thái |
+|---|---|---|
+| `submission_history.md` | Lịch sử nộp bài, latency, trace/guard summary | **Cập nhật đến v4** |
+| `v4_validation.md` | Review code + kiểm chứng số liệu v4 (vLLM/MTP2) | **Mới nhất** |
+| `v3_agent_validation.md` | Parity prompt, audit guard, dev harness của v3 | Lịch sử (v3) |
+| `deep_pipeline_audit-codex.md` | Audit độc lập pipeline v3 | Lịch sử (v3) |
+| `deep_pipeline_audit-deepseek.md` | Audit độc lập pipeline v3 (chi tiết lỗi dev) | Lịch sử (v3) |
+| `dataset_analysis.md` | Phân tích phân bố dữ liệu train/public | Tham chiếu |
+| `sft_weights_comparison.md` | So sánh checkpoint SFT của thành viên | Tham chiếu |
+| `teammates_pipeline_analysis.md` | Pipeline của các thành viên khác | Tham chiếu |
+| `team_pipeline_summary.md` | Bảng tổng hợp pipeline đội | Tham chiếu |
+| `pipeline_step_by_step.md` | Luồng chạy chi tiết của repo | Tham chiếu |
+| `decision_model_potential_analysis-codex.md` | Đánh giá tiềm năng decision model (Laya/Jev) | Nghiên cứu, chưa triển khai |
 
 ## Cấu hình
 
@@ -341,7 +393,7 @@ trạng thái quyền đọc và bảng so sánh nằm trong
 | `asr.transcribe_path` | JSONL transcript cache cho `asr.name: file` (tuỳ chọn) |
 | `asr.repo_id` | `hynt/ZipFormer-150M-CR-CTC-RNNT-6000h` |
 | `asr.options.bpe_path` | `checkpoints/asr/.../bpe.model` |
-| `llm.name` | `qwen` |
+| `llm.name` | `qwen` (transformers) hoặc `vllm` (vLLM + MTP2) |
 | `llm.model_path` | `checkpoints/llm/Qwen2.5-3B-Instruct` |
 | `llm.adapter_path` | thư mục PEFT/LoRA adapter (tuỳ chọn) |
 | `llm.repo_id` | `Qwen/Qwen2.5-3B-Instruct` |
@@ -349,11 +401,16 @@ trạng thái quyền đọc và bảng so sánh nằm trong
 | `llm.max_turns` | số lượt tool tối đa (mặc định 8) |
 | `llm.temperature` | 0 = greedy |
 | `llm.max_new_tokens` | ngân sách sinh mỗi lượt |
-| `llm.max_seconds` | ngân sách LLM mềm mỗi mẫu, 0 = không giới hạn (v3 dùng 28 s) |
+| `llm.max_context_tokens` | cửa sổ prompt tối đa; agent cắt history cũ trước khi vượt ngưỡng (mặc định 16384) |
+| `llm.max_seconds` | ngân sách LLM mềm mỗi mẫu, 0 = không giới hạn (v3/v4 dùng 28 s) |
 | `llm.options.torch_dtype` | `auto`, `float32`, `float16`, `bfloat16` |
 | `llm.options.attn_implementation` | `sdpa`, `flash_attention_2`, ... |
+| `llm.options.gpu_memory_utilization` | (vLLM) tỉ lệ VRAM, tự hạ theo VRAM trống |
+| `llm.options.speculative_method` | (vLLM) `mtp` hoặc `none` |
+| `llm.options.num_speculative_tokens` | (vLLM) số token draft, `2` = MTP2 |
+| `llm.options.enforce_eager` | (vLLM) tắt CUDA graph khi GPU chia sẻ |
 | `validator.drop_optional_arguments` | bỏ tham số tuỳ chọn mà gold hiếm khi truyền (`DROP_ARGS`) |
-| `runtime.max_turns` | override `llm.max_turns` (v3 dùng 8) |
+| `runtime.max_turns` | override `llm.max_turns`; nếu đặt, giá trị này thắng (v3/v4 dùng 8) |
 | `runtime.batch_size` | dành cho batch loop tương lai; skeleton chạy tuần tự |
 | `runtime.hf_home` | cache HF, mặc định `.cache/huggingface` |
 

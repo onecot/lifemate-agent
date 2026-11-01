@@ -14,7 +14,12 @@ from typing import Any, Iterable, Mapping
 
 from ..types import ToolEnv, ToolResult
 from .grounding import Grounder, catalog_map
-from .guards import DROP_ARGS, IdGuard, drop_optional_arguments
+from .guards import (
+    DROP_ARGS,
+    IdGuard,
+    drop_optional_arguments,
+    optional_arguments_dropped,
+)
 
 __all__ = [
     "DROP_ARGS",
@@ -24,16 +29,22 @@ __all__ = [
     "ValidationResult",
     "drop_empty_arguments",
     "drop_optional_arguments",
+    "optional_arguments_dropped",
     "repair_tool_name",
 ]
 
 
 @dataclass(frozen=True)
 class ValidationResult:
-    """Outcome of ``env.validate()``."""
+    """Outcome of ``env.validate()`` / a pre-call guard.
+
+    ``stage`` lets the agent trace distinguish an id-guard rejection from a
+    schema rejection or a failure inside ``env.call``.
+    """
 
     ok: bool
     error: str | None = None
+    stage: str = "validate"
 
 
 @dataclass(frozen=True)
@@ -121,8 +132,8 @@ class ToolExecutor:
         env: Session returned by ``zaic_tools.ToolEnv`` for this sample.
         catalog: Split tool catalog, used for tool-name repair and DROP_ARGS.
         drop_empty_arguments: Remove blank optional arguments before validation.
-        drop_optional_arguments: Remove configured optional arguments that the
-            training gold almost never passes (``payment``, ``date_from`` ...).
+        drop_optional_arguments: Remove configured optional arguments unless the
+            user mentioned their value (``payment``, ``date_from`` ...).
         ground_places: Map place aliases from the sample context.
         repair_tool_names: Repair unambiguous tool-name typos.
         id_guard: Optional :class:`~src.validator.guards.IdGuard`; when set,
@@ -153,8 +164,31 @@ class ToolExecutor:
         tool: str,
         arguments: Mapping[str, Any] | None,
         context: Mapping[str, Any] | None = None,
+        utterance: str = "",
     ) -> tuple[str, dict[str, Any]]:
         """Apply tool-name repair, grounding, DROP_ARGS and empty removal."""
+
+        tool_name, prepared, _ = self.prepare_with_details(
+            tool,
+            arguments,
+            context,
+            utterance=utterance,
+        )
+        return tool_name, prepared
+
+    def prepare_with_details(
+        self,
+        tool: str,
+        arguments: Mapping[str, Any] | None,
+        context: Mapping[str, Any] | None = None,
+        utterance: str = "",
+    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        """Like :meth:`prepare`, but also return the dropped optional args.
+
+        The third element is a ``{key: value}`` mapping of the arguments removed
+        by the conditional :data:`DROP_ARGS` policy.  It is recorded in the
+        agent trace so guard decisions can be audited without replaying a run.
+        """
 
         tool_name = tool.strip() if isinstance(tool, str) else str(tool)
         if self.repair_names and self.catalog:
@@ -163,11 +197,36 @@ class ToolExecutor:
         prepared = dict(arguments or {})
         if self.grounder is not None:
             prepared = self.grounder.ground(tool_name, prepared, context)
+        dropped: dict[str, Any] = {}
         if self.drop_optional:
-            prepared = drop_optional_arguments(tool_name, prepared, self.catalog)
+            dropped = optional_arguments_dropped(
+                tool_name,
+                prepared,
+                self.catalog,
+                utterance=utterance,
+                context=context,
+            )
+            prepared = drop_optional_arguments(
+                tool_name,
+                prepared,
+                self.catalog,
+                utterance=utterance,
+                context=context,
+            )
         if self.drop_empty:
             prepared = drop_empty_arguments(prepared)
-        return tool_name, prepared
+        return tool_name, prepared, dropped
+
+    def tool_kind(self, tool_name: str) -> str:
+        """Return the catalog ``kind`` (``read``/``write``/``meta``)."""
+
+        spec = self.catalog.get(tool_name) or {}
+        return str(spec.get("kind") or "").lower()
+
+    def is_write(self, tool_name: str) -> bool:
+        """Whether a tool mutates state and must not be deduplicated across turns."""
+
+        return self.tool_kind(tool_name) == "write"
 
     def validate(
         self,
@@ -218,6 +277,7 @@ class ToolExecutor:
                     validation=ValidationResult(
                         ok=False,
                         error=f"{id_error} (not executed)",
+                        stage="id_guard",
                     ),
                     result=None,
                     executed=False,
@@ -242,6 +302,7 @@ class ToolExecutor:
                 validation=ValidationResult(
                     ok=False,
                     error=f"call failed: {type(exc).__name__}: {exc} (not executed)",
+                    stage="call",
                 ),
                 result=None,
                 executed=False,
@@ -268,10 +329,16 @@ class ToolExecutor:
         tool: str,
         arguments: Mapping[str, Any] | None = None,
         context: Mapping[str, Any] | None = None,
+        utterance: str = "",
     ) -> ExecutionResult:
         """Prepare, validate first, and call ``env.call()`` only when valid."""
 
-        tool_name, prepared = self.prepare(tool, arguments, context)
+        tool_name, prepared = self.prepare(
+            tool,
+            arguments,
+            context,
+            utterance=utterance,
+        )
         return self.call_prepared(tool_name, prepared)
 
     def call_many(

@@ -11,12 +11,16 @@ The loop is deliberately small and explicit:
 
 The 57.94 pipeline's hard guards are ported here:
 
-* ``DROP_ARGS`` removes optional parameters the gold almost never passes;
+* ``DROP_ARGS`` removes optional parameters the user did not mention;
 * ``IdGuard`` rejects invented ids and ids of the wrong kind;
 * rejected calls are returned to the model as feedback but never reach
   ``env.call()``, so they cannot pollute the submission;
 * repeated ``(tool, arguments)`` calls return the cached result instead of
-  mutating the simulated state twice.
+  mutating the simulated state twice.  The cache is absolute for ``read``
+  tools; a ``write`` call is allowed again in a later turn, because the gold
+  data contains intentional duplicate writes (for example two redemptions).
+* the prompt is kept under the model context window by trimming the oldest
+  history turns before generation.
 
 Weights are resolved from ``tanlm/checkpoints/llm/`` by default.  When the
 directory is missing or incomplete and a ``repo_id`` is configured, the model is
@@ -56,6 +60,11 @@ _FUNC_RE = re.compile(r"<function=([^>\s]+)>(.*?)(?:</function>|$)", re.DOTALL)
 _PARAM_RE = re.compile(r"<parameter=([^>\s]+)>\n?(.*?)\n?</parameter>", re.DOTALL)
 
 Generator = Callable[[Sequence[dict[str, str]]], str]
+
+#: Tokens kept free between the prompt and the model context limit.  The chat
+#: template and the model's own position handling can add a few tokens, so the
+#: prompt must fit with a small reserve.
+_CONTEXT_SAFETY_MARGIN = 64
 
 
 def _tool_payload(outcome: Any, native: bool) -> dict[str, Any]:
@@ -318,6 +327,9 @@ class QwenAgent(BaseAgent):
         max_turns: Maximum number of tool-calling turns (default 8).
         temperature: Sampling temperature; ``0`` means greedy decoding.
         max_new_tokens: Generation budget per turn.
+        max_context_tokens: Hard prompt budget (default 16384).  Before each
+            generation the oldest history turns are removed until the rendered
+            prompt plus ``max_new_tokens`` fits under this limit.
         max_seconds: Soft LLM budget per sample (0 = no budget).  The loop
             stops before starting another turn when the budget is exhausted.
         catalog: Split tool catalog used by the prompt and validator.
@@ -361,6 +373,7 @@ class QwenAgent(BaseAgent):
         max_turns: int = 8,
         temperature: float = 0.0,
         max_new_tokens: int = 512,
+        max_context_tokens: int = 16384,
         max_seconds: float = 0.0,
         catalog: Mapping[str, Any] | None = None,
         validator_config: ValidatorConfig | None = None,
@@ -398,6 +411,7 @@ class QwenAgent(BaseAgent):
         self.max_turns = max_turns
         self.temperature = temperature
         self.max_new_tokens = max_new_tokens
+        self.max_context_tokens = max(1, int(max_context_tokens))
         self.max_seconds = max(0.0, float(max_seconds or 0.0))
         self.catalog = catalog
         self.validator_config = validator_config or ValidatorConfig()
@@ -417,6 +431,12 @@ class QwenAgent(BaseAgent):
         self._model: Any = None
         self._tokenizer: Any = None
         self._resolved_path: Any = None
+        #: Trace of the most recent ``run`` call (turn counts, prompt tokens,
+        #: rejected calls, dropped arguments and stop reason).  The pipeline
+        #: copies it into ``PipelineResult.trace``; ``infer.py`` writes it to
+        #: ``outputs/trace.jsonl``.
+        self.last_trace: dict[str, Any] = {}
+        self._last_generation_stats: dict[str, Any] = {}
 
     # ------------------------------------------------------------------
     # Checkpoint resolution / loading
@@ -594,37 +614,22 @@ class QwenAgent(BaseAgent):
         self._ensure_model()
 
     # ------------------------------------------------------------------
-    # Generation
+    # Generation / context fitting
     # ------------------------------------------------------------------
-    def _generate(
+    def _render_prompt(
         self,
         messages: Sequence[dict[str, Any]],
-        tools: Sequence[Mapping[str, Any]] | None = None,
-        max_time: float | None = None,
+        tools: Sequence[Mapping[str, Any]] | None,
     ) -> str:
-        """Generate one assistant message, optionally with native tools.
-
-        ``max_time`` is a wall-clock cap forwarded to ``model.generate`` so one
-        slow turn cannot blow the per-sample budget.
-        """
-
-        if self.generator is not None:
-            return self.generator(messages)
-
-        self._ensure_model()
-        if self._tokenizer is None or self._model is None:
-            raise RuntimeError("Qwen model failed to load")
-
-        import torch  # type: ignore[import-not-found]
+        """Render the chat template for one generation turn."""
 
         template_kwargs: dict[str, Any] = {}
         if tools:
             template_kwargs["tools"] = list(tools)
         if self.enable_thinking is not None:
             template_kwargs["enable_thinking"] = self.enable_thinking
-
         try:
-            prompt = self._tokenizer.apply_chat_template(
+            return self._tokenizer.apply_chat_template(
                 list(messages),
                 tokenize=False,
                 add_generation_prompt=True,
@@ -637,13 +642,248 @@ class QwenAgent(BaseAgent):
                     "native tool calling requires a Qwen3.5-style template."
                 )
             template_kwargs.pop("enable_thinking", None)
-            prompt = self._tokenizer.apply_chat_template(
+            return self._tokenizer.apply_chat_template(
                 list(messages),
                 tokenize=False,
                 add_generation_prompt=True,
                 **template_kwargs,
             )
 
+    def _token_ids(self, text: str) -> list[int]:
+        """Tokenise ``text`` and return a flat list of ids."""
+
+        encoded = self._tokenizer(text)
+        ids = getattr(encoded, "input_ids", None)
+        if ids is None and isinstance(encoded, Mapping):
+            ids = encoded.get("input_ids")
+        if ids is None:
+            ids = encoded
+        if isinstance(ids, list) and ids and isinstance(ids[0], list):
+            ids = ids[0]
+        return list(ids or [])
+
+    def _count_prompt_tokens(self, prompt: str) -> int:
+        return len(self._token_ids(prompt))
+
+    @staticmethod
+    def _last_user_index(messages: Sequence[dict[str, Any]]) -> int | None:
+        return max(
+            (index for index, message in enumerate(messages) if message.get("role") == "user"),
+            default=None,
+        )
+
+    @classmethod
+    def _request_index(cls, messages: Sequence[dict[str, Any]]) -> int | None:
+        """Index of the final user request.
+
+        JSON-mode prompts put transcript+profile in a single user message whose
+        content starts with ``Transcript từ ASR:``; later repair messages are
+        not the request.  Native mode uses the last user message.
+        """
+
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
+            if message.get("role") != "user":
+                continue
+            content = message.get("content")
+            if isinstance(content, str) and content.startswith("Transcript từ ASR:"):
+                return index
+        return cls._last_user_index(messages)
+
+    def _drop_oldest_history_group(self, messages: list[dict[str, Any]]) -> int:
+        """Remove the oldest history user turn and its assistant/tool replies.
+
+        The final user request and every message after it are preserved.  The
+        function returns the number of removed messages (0 when there is no
+        history left).
+        """
+
+        last_user = self._request_index(messages)
+        if last_user is None:
+            return 0
+        start = 1 if messages and messages[0].get("role") == "system" else 0
+        if start >= last_user:
+            return 0
+        first = next(
+            (
+                index
+                for index in range(start, last_user)
+                if messages[index].get("role") == "user"
+            ),
+            None,
+        )
+        if first is None:
+            # Malformed history (no user message): drop one non-system item.
+            del messages[start]
+            return 1
+        end = next(
+            (
+                index
+                for index in range(first + 1, last_user)
+                if messages[index].get("role") == "user"
+            ),
+            last_user,
+        )
+        removed = end - first
+        del messages[first:end]
+        return removed
+
+    def _drop_oldest_tool_group(self, messages: list[dict[str, Any]]) -> bool:
+        """Drop the oldest assistant+tool round after the final user request.
+
+        At least one (the most recent) round is always kept so the model still
+        sees the latest tool results.
+        """
+
+        last_user = self._request_index(messages)
+        if last_user is None:
+            return False
+        assistants = [
+            index
+            for index in range(last_user + 1, len(messages))
+            if messages[index].get("role") == "assistant"
+        ]
+        if len(assistants) <= 1:
+            return False
+        del messages[assistants[0] : assistants[1]]
+        return True
+
+    def _truncate_last_user(
+        self,
+        messages: list[dict[str, Any]],
+        excess: int,
+    ) -> bool:
+        """Last-resort truncation of the final user request content.
+
+        The request is usually the only thing in that message (native mode), so
+        the tail is kept.  JSON-mode prompts keep the transcript at the head and
+        the history at the tail, so those keep the head after the embedded
+        history section has already been removed.
+        """
+
+        last_user = self._request_index(messages)
+        if last_user is None:
+            return False
+        content = messages[last_user].get("content")
+        if not isinstance(content, str) or not content.strip():
+            return False
+        ids = self._token_ids(content)
+        if not ids:
+            return False
+        # The budget already reserves ``max_new_tokens`` and the safety margin,
+        # so removing exactly the excess keeps the request as intact as
+        # possible.
+        keep = max(1, len(ids) - max(1, excess))
+        if keep >= len(ids):
+            return False
+        try:
+            if content.startswith("Transcript từ ASR:"):
+                truncated = self._tokenizer.decode(ids[:keep], skip_special_tokens=True)
+            else:
+                truncated = self._tokenizer.decode(ids[-keep:], skip_special_tokens=True)
+        except TypeError:  # pragma: no cover - unusual tokenizer API
+            truncated = self._tokenizer.decode(ids[:keep] if content.startswith("Transcript từ ASR:") else ids[-keep:])
+        messages[last_user] = {**messages[last_user], "content": truncated}
+        return True
+
+    def _fit_context(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[Mapping[str, Any]] | None,
+    ) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
+        """Trim the oldest history until prompt + generation fit under 16K.
+
+        Returns the fitted message list, the rendered prompt and a stats dict
+        used by the agent trace.
+        """
+
+        working = [dict(message) for message in messages]
+        prompt = self._render_prompt(working, tools)
+        initial_tokens = self._count_prompt_tokens(prompt)
+        budget = max(
+            1,
+            self.max_context_tokens - self.max_new_tokens - _CONTEXT_SAFETY_MARGIN,
+        )
+        stats: dict[str, Any] = {
+            "prompt_tokens_before_trim": initial_tokens,
+            "prompt_tokens": initial_tokens,
+            "context_budget": budget,
+            "max_context_tokens": self.max_context_tokens,
+            "context_trimmed": False,
+            "trimmed_history_turns": 0,
+            "trimmed_tool_groups": 0,
+        }
+        if initial_tokens <= budget:
+            return working, prompt, stats
+
+        stats["context_trimmed"] = True
+        # JSON-mode prompts embed history inside the user message; remove that
+        # section first so the transcript/profile stay intact.
+        for index, message in enumerate(working):
+            if message.get("role") != "user":
+                continue
+            content = message.get("content")
+            marker = "\n\nLịch sử hội thoại:"
+            if isinstance(content, str) and marker in content:
+                working[index] = {
+                    **message,
+                    "content": content.split(marker, 1)[0],
+                }
+                stats["trimmed_history_turns"] += 1
+
+        prompt = self._render_prompt(working, tools)
+        tokens = self._count_prompt_tokens(prompt)
+        while tokens > budget:
+            if self._drop_oldest_history_group(working):
+                stats["trimmed_history_turns"] += 1
+            elif self._drop_oldest_tool_group(working):
+                stats["trimmed_tool_groups"] += 1
+            elif not self._truncate_last_user(working, tokens - budget):
+                raise ValueError(
+                    "Prompt cannot fit the model context window: "
+                    f"{tokens} tokens > {budget} budget "
+                    f"(max_context_tokens={self.max_context_tokens}, "
+                    f"max_new_tokens={self.max_new_tokens})"
+                )
+            prompt = self._render_prompt(working, tools)
+            tokens = self._count_prompt_tokens(prompt)
+        stats["prompt_tokens"] = tokens
+        return working, prompt, stats
+
+    def _generate(
+        self,
+        messages: Sequence[dict[str, Any]],
+        tools: Sequence[Mapping[str, Any]] | None = None,
+        max_time: float | None = None,
+    ) -> str:
+        """Generate one assistant message, optionally with native tools.
+
+        The prompt is measured before ``generate`` and the oldest history turns
+        are trimmed when it approaches ``max_context_tokens``.  ``max_time`` is
+        a wall-clock cap forwarded to ``model.generate`` so one slow turn cannot
+        blow the per-sample budget.
+        """
+
+        if self.generator is not None:
+            self._last_generation_stats = {
+                "prompt_tokens_before_trim": None,
+                "prompt_tokens": None,
+                "context_budget": None,
+                "max_context_tokens": self.max_context_tokens,
+                "context_trimmed": False,
+                "trimmed_history_turns": 0,
+                "trimmed_tool_groups": 0,
+                "generated_tokens": None,
+            }
+            return self.generator(messages)
+
+        self._ensure_model()
+        if self._tokenizer is None or self._model is None:
+            raise RuntimeError("Qwen model failed to load")
+
+        import torch  # type: ignore[import-not-found]
+
+        messages, prompt, stats = self._fit_context(messages, tools)
         inputs = self._tokenizer(prompt, return_tensors="pt")
         model_device = getattr(self._model, "device", self.device)
         inputs = {key: value.to(model_device) for key, value in inputs.items()}
@@ -685,6 +925,9 @@ class QwenAgent(BaseAgent):
 
         prompt_length = inputs["input_ids"].shape[-1]
         new_tokens = output[0][prompt_length:]
+        stats["prompt_tokens"] = int(prompt_length)
+        stats["generated_tokens"] = int(new_tokens.shape[-1])
+        self._last_generation_stats = stats
         return self._tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
 
     def generate(
@@ -731,108 +974,209 @@ class QwenAgent(BaseAgent):
             repair_tool_names=self.validator_config.repair_tool_names,
             id_guard=IdGuard.from_context(context),
         )
-        # (tool, prepared-arguments) -> feedback.  A repeated call returns the
-        # earlier result instead of mutating the simulated state twice.
+        # Cache key -> feedback.  Reads are deduplicated across the whole
+        # sample; writes use a per-turn key so an intentional duplicate in a
+        # later turn (for example two redemptions) still executes.
         cache: dict[str, dict[str, Any]] = {}
         started = time.perf_counter()
+        trace: dict[str, Any] = {
+            "turns": 0,
+            "stop_reason": "max_turns",
+            "prompt_tokens": [],
+            "generated_tokens": [],
+            "turn_details": [],
+            "rejected_calls": [],
+            "dropped_arguments": [],
+            "cache_hits": 0,
+            "context_trimmed": False,
+            "trimmed_history_turns": 0,
+            "trimmed_tool_groups": 0,
+            "max_context_tokens": self.max_context_tokens,
+        }
+        self.last_trace = trace
 
-        for _ in range(self.max_turns):
-            remaining: float | None = None
-            if self.max_seconds:
-                remaining = self.max_seconds - (time.perf_counter() - started)
-                if remaining <= 0:
-                    # Keep the calls already executed; a cut-off turn is not parsed.
+        try:
+            for turn_index in range(self.max_turns):
+                remaining: float | None = None
+                if self.max_seconds:
+                    remaining = self.max_seconds - (time.perf_counter() - started)
+                    if remaining <= 0:
+                        # Keep the calls already executed; a cut-off turn is
+                        # not parsed.
+                        trace["stop_reason"] = "budget"
+                        break
+
+                raw = self._generate(messages, tools=tools, max_time=remaining)
+                trace["turns"] += 1
+                generation = dict(self._last_generation_stats or {})
+                prompt_tokens = generation.get("prompt_tokens")
+                generated_tokens = generation.get("generated_tokens")
+                trace["prompt_tokens"].append(prompt_tokens)
+                trace["generated_tokens"].append(generated_tokens)
+                if generation.get("context_trimmed"):
+                    trace["context_trimmed"] = True
+                trace["trimmed_history_turns"] += int(
+                    generation.get("trimmed_history_turns") or 0
+                )
+                trace["trimmed_tool_groups"] += int(
+                    generation.get("trimmed_tool_groups") or 0
+                )
+
+                if native and "</think>" in raw:
+                    # Qwen3.5 may still emit a thinking block; calls drafted
+                    # inside the thoughts are not calls (reference behaviour).
+                    raw = raw.rpartition("</think>")[2].strip()
+                reply, calls, final = parse_turn(raw, schemas)
+
+                turn_detail: dict[str, Any] = {
+                    "turn": trace["turns"],
+                    "prompt_tokens": prompt_tokens,
+                    "generated_tokens": generated_tokens,
+                    "context_trimmed": bool(generation.get("context_trimmed")),
+                    "calls": [str(call.get("tool") or "") for call in calls],
+                    "rejected": [],
+                    "cache_hits": 0,
+                    "final": final is not None,
+                }
+                # Optional serving metrics (vLLM): latency and MTP acceptance.
+                for key in (
+                    "vllm_generate_seconds",
+                    "vllm_metrics",
+                    "vllm_gpu_memory_utilization",
+                ):
+                    if generation.get(key) is not None:
+                        turn_detail[key] = generation[key]
+                if generation.get("vllm_load_seconds") is not None:
+                    trace["vllm_load_seconds"] = generation["vllm_load_seconds"]
+                trace["turn_details"].append(turn_detail)
+
+                if final is not None:
+                    trace["stop_reason"] = "final"
                     break
-            raw = self._generate(messages, tools=tools, max_time=remaining)
-            if native and "</think>" in raw:
-                # Qwen3.5 may still emit a thinking block; calls drafted inside
-                # the thoughts are not calls (reference behaviour).
-                raw = raw.rpartition("</think>")[2].strip()
-            reply, calls, final = parse_turn(raw, schemas)
 
-            if final is not None:
-                break
-
-            if not calls:
-                if native:
-                    # A native reply without a call is the final answer.
-                    break
-                messages.append({"role": "assistant", "content": raw})
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "Định dạng không hợp lệ. Chỉ trả về một JSON object: "
-                            '{"tool": "...", "arguments": {...}} hoặc '
-                            '{"final": "..."}.'
-                        ),
-                    }
-                )
-                continue
-
-            prepared: list[tuple[str, dict[str, Any], str]] = []
-            for call in calls:
-                tool_name, arguments = executor.prepare(
-                    str(call.get("tool") or ""),
-                    call.get("arguments") or {},
-                    context,
-                )
-                key = json.dumps(
-                    [tool_name, arguments],
-                    ensure_ascii=False,
-                    sort_keys=True,
-                )
-                prepared.append((tool_name, arguments, key))
-
-            if native:
-                messages.append(
-                    {
-                        "role": "assistant",
-                        "content": reply,
-                        "tool_calls": [
-                            {
-                                "type": "function",
-                                "function": {
-                                    "name": tool_name,
-                                    "arguments": arguments,
-                                },
-                            }
-                            for tool_name, arguments, _ in prepared
-                        ],
-                    }
-                )
-            else:
-                messages.append({"role": "assistant", "content": raw})
-
-            all_repeated = True
-            for tool_name, arguments, key in prepared:
-                if key in cache:
-                    payload = cache[key]
-                else:
-                    all_repeated = False
-                    outcome = executor.call_prepared(tool_name, arguments)
-                    payload = _tool_payload(outcome, native)
-                    cache[key] = payload
-
-                if native:
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "content": json.dumps(payload, ensure_ascii=False),
-                        }
-                    )
-                else:
+                if not calls:
+                    if native:
+                        # A native reply without a call is the final answer.
+                        turn_detail["final"] = True
+                        trace["stop_reason"] = "final"
+                        break
+                    messages.append({"role": "assistant", "content": raw})
                     messages.append(
                         {
                             "role": "user",
-                            "content": "Kết quả tool: "
-                            + json.dumps(payload, ensure_ascii=False),
+                            "content": (
+                                "Định dạng không hợp lệ. Chỉ trả về một JSON object: "
+                                '{"tool": "...", "arguments": {...}} hoặc '
+                                '{"final": "..."}.'
+                            ),
                         }
                     )
+                    continue
 
-            if all_repeated:
-                # Nothing but repeats: the model is looping.  The cached
-                # results are already in the conversation; stop here.
-                break
+                prepared: list[tuple[str, dict[str, Any], str]] = []
+                for call in calls:
+                    tool_name, arguments, dropped = executor.prepare_with_details(
+                        str(call.get("tool") or ""),
+                        call.get("arguments") or {},
+                        context,
+                        utterance=transcript,
+                    )
+                    for key, value in dropped.items():
+                        trace["dropped_arguments"].append(
+                            {
+                                "turn": trace["turns"],
+                                "tool": tool_name,
+                                "key": key,
+                                "value": value,
+                                "reason": (
+                                    "optional argument not mentioned in "
+                                    "utterance/profile"
+                                ),
+                            }
+                        )
+                    key = json.dumps(
+                        [tool_name, arguments],
+                        ensure_ascii=False,
+                        sort_keys=True,
+                    )
+                    prepared.append((tool_name, arguments, key))
+
+                if native:
+                    messages.append(
+                        {
+                            "role": "assistant",
+                            "content": reply,
+                            "tool_calls": [
+                                {
+                                    "type": "function",
+                                    "function": {
+                                        "name": tool_name,
+                                        "arguments": arguments,
+                                    },
+                                }
+                                for tool_name, arguments, _ in prepared
+                            ],
+                        }
+                    )
+                else:
+                    messages.append({"role": "assistant", "content": raw})
+
+                all_repeated = True
+                for tool_name, arguments, key in prepared:
+                    # Absolute dedup for reads; per-turn dedup for writes.
+                    cache_key = (
+                        f"{key}|turn={turn_index}"
+                        if executor.is_write(tool_name)
+                        else key
+                    )
+                    if cache_key in cache:
+                        payload = cache[cache_key]
+                        trace["cache_hits"] += 1
+                        turn_detail["cache_hits"] += 1
+                    else:
+                        all_repeated = False
+                        outcome = executor.call_prepared(tool_name, arguments)
+                        if not outcome.executed:
+                            rejection = {
+                                "turn": trace["turns"],
+                                "tool": tool_name,
+                                "arguments": arguments,
+                                "stage": outcome.validation.stage,
+                                "reason": outcome.validation.error,
+                            }
+                            trace["rejected_calls"].append(rejection)
+                            turn_detail["rejected"].append(rejection)
+                        payload = _tool_payload(outcome, native)
+                        cache[cache_key] = payload
+
+                    if native:
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "content": json.dumps(payload, ensure_ascii=False),
+                            }
+                        )
+                    else:
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": "Kết quả tool: "
+                                + json.dumps(payload, ensure_ascii=False),
+                            }
+                        )
+
+                if all_repeated:
+                    # Nothing but repeats: the model is looping.  The cached
+                    # results are already in the conversation; stop here.
+                    trace["stop_reason"] = "repeated"
+                    break
+        except Exception as exc:
+            trace["stop_reason"] = "error"
+            trace["error"] = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            trace["elapsed_seconds"] = round(time.perf_counter() - started, 3)
+            trace["tool_calls"] = env.get_tool_calls()
+            trace["state_hash"] = env.get_state_hash()
 
         return env.get_tool_calls(), env.get_state_hash()

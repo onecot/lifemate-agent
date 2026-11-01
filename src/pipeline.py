@@ -40,6 +40,9 @@ class PipelineResult:
     asr_time: float = 0.0
     llm_time: float = 0.0
     total_time: float = 0.0
+    #: Optional per-sample agent trace (turn counts, prompt tokens, guard
+    #: decisions, stop reason).  ``infer.py`` writes it to ``trace.jsonl``.
+    trace: dict[str, Any] | None = None
 
 
 class LifeMatePipeline:
@@ -222,6 +225,26 @@ class LifeMatePipeline:
         llm_time = time.perf_counter() - llm_started
         total_time = time.perf_counter() - started
 
+        agent_trace = getattr(self.agent, "last_trace", None)
+        trace: dict[str, Any] = dict(agent_trace) if isinstance(agent_trace, dict) else {}
+        trace.setdefault("turns", 1 if tool_calls else 0)
+        trace.setdefault("stop_reason", "final")
+        trace.setdefault("prompt_tokens", [])
+        trace.setdefault("generated_tokens", [])
+        trace.setdefault("rejected_calls", [])
+        trace.setdefault("dropped_arguments", [])
+        trace.setdefault("cache_hits", 0)
+        trace.setdefault("context_trimmed", False)
+        trace.setdefault("trimmed_history_turns", 0)
+        trace.setdefault("trimmed_tool_groups", 0)
+        trace["id"] = sample_id
+        trace["transcript"] = transcript
+        trace["tool_calls"] = tool_calls
+        trace["state_hash"] = state_hash
+        trace["asr_time"] = round(asr_time, 3)
+        trace["llm_time"] = round(llm_time, 3)
+        trace["total_time"] = round(total_time, 3)
+
         return PipelineResult(
             sample_id=sample_id,
             transcript=transcript,
@@ -230,4 +253,5 @@ class LifeMatePipeline:
             asr_time=asr_time,
             llm_time=llm_time,
             total_time=total_time,
+            trace=trace,
         )

@@ -1,0 +1,86 @@
+# =============================================================================
+# v4: Qwen3.5-4B SFT + FileASR + native tool calling + vLLM MTP2
+#
+# Serving:
+#   - vLLM 0.32 (Python 3.12 env: env/vllm-py312/.../bin/python)
+#   - merged checkpoint with the MTP head restored by
+#     scripts/prepare_mtp_checkpoint.py
+#   - MTP2 speculative decoding: method="mtp", num_speculative_tokens=2
+#   - prefix caching for the stable system prompt / tool schemas
+#   - gpu_memory_utilization 0.45 leaves room for the ASR model on a shared
+#     24 GB GPU.  enforce_eager avoids the CUDA-graph profiling allocation;
+#     set it to false when the GPU has enough free memory.
+#
+# Everything else is the v3 pipeline: FileASR history, native Qwen3.5 tool
+# calls, conditional DROP_ARGS, IdGuard, validate-before-call, read/write
+# repeat cache, 16K context guard and trace instrumentation.
+# =============================================================================
+
+asr:
+  name: file
+  transcribe_path: transcribe_public.jsonl
+  model_path: ../team_asr/exp/asr/out/ft_zipformer_enhanced_lr0.0001_all/jit_script.pt
+  repo_id: ""
+  revision: ""
+  local_files_only: true
+  device: auto
+  sample_rate: 16000
+  language: vi
+  options:
+    fallback: zipformer
+    fallback_on_missing: true
+    bpe_path: checkpoints/asr/zipformer-150m-cr-ctc-rnnt-6000h/bpe.model
+    chunk_size: 1.0
+    num_mel_bins: 80
+    lowercase: true
+
+llm:
+  name: vllm
+  model_path: checkpoints/llm/qwen3.5_sft_v1/merged
+  adapter_path: ""
+  repo_id: ""
+  revision: ""
+  local_files_only: true
+  device: cuda
+  max_turns: 8
+  temperature: 0.0
+  max_new_tokens: 768
+  max_context_tokens: 16384
+  # vLLM is fast enough that the loop normally finishes long before this;
+  # the shared cap keeps the same guard as v3 for slow turns.
+  max_seconds: 28.0
+  options:
+    use_native_tool_calling: true
+    enable_thinking: false
+    dtype: bfloat16
+    gpu_memory_utilization: 0.45
+    max_model_len: 16384
+    enable_prefix_caching: true
+    enable_chunked_prefill: true
+    speculative_method: mtp
+    num_speculative_tokens: 2
+    # Eager mode is the validated default on this shared 24 GB GPU.  CUDA
+    # graphs need ~0.8 GiB extra KV headroom; on a free GPU try:
+    #   enforce_eager: false
+    #   max_num_seqs: 1
+    #   max_num_batched_tokens: 2048
+    #   compilation_config: {cudagraph_capture_sizes: [1]}
+    enforce_eager: true
+    trust_remote_code: true
+    kv_cache_dtype: auto
+    tensor_parallel_size: 1
+
+validator:
+  drop_empty_arguments: true
+  drop_optional_arguments: true
+  ground_places: true
+  repair_tool_names: true
+
+runtime:
+  split: public_test
+  dataset_root: Dataset
+  output_path: outputs/submission_public_v4_vllm.jsonl
+  batch_size: 1
+  dry_run_limit: 3
+  max_turns: 8
+  hf_home: .cache/huggingface

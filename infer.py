@@ -26,6 +26,7 @@ import argparse
 import statistics
 import sys
 import time
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Sequence
@@ -93,6 +94,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="Output JSONL path (default: runtime.output_path, or outputs/submission_dry_run.jsonl)",
+    )
+    parser.add_argument(
+        "--trace-output",
+        type=Path,
+        default=None,
+        help=(
+            "Per-sample trace JSONL path (default: outputs/trace.jsonl; "
+            "use this flag to keep dry-run traces separate)"
+        ),
     )
     parser.add_argument(
         "--dataset-root",
@@ -172,6 +182,14 @@ def _output_path(args: argparse.Namespace, config: AppConfig) -> Path:
     if args.dry_run:
         return PROJECT_ROOT / "outputs" / "submission_dry_run.jsonl"
     return resolve_path(config.runtime.output_path, PROJECT_ROOT)
+
+
+def _trace_output_path(args: argparse.Namespace) -> Path:
+    """Choose the trace path (defaults to ``outputs/trace.jsonl``)."""
+
+    if args.trace_output is not None:
+        return resolve_path(args.trace_output.expanduser(), PROJECT_ROOT)
+    return PROJECT_ROOT / "outputs" / "trace.jsonl"
 
 
 def _percentile(values: Sequence[float], quantile: float) -> float:
@@ -348,6 +366,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     pipeline = build_pipeline(config, catalog=catalog, dry_run=args.dry_run)
     output_path = _output_path(args, config)
+    trace_path = _trace_output_path(args)
 
     # Import only after split_root is known; the package lives in the dataset.
     if str(split_root) not in sys.path:
@@ -371,6 +390,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ("device", gpu_status(config.asr.device)),
             ("dataset", dataset_root),
             ("output", output_path),
+            ("trace", trace_path),
             ("HF_HOME", hf_home),
             ("checkpoints", CHECKPOINTS_DIR),
         ],
@@ -401,6 +421,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit("--latency-warn must be positive")
 
     records: list[dict[str, Any]] = []
+    trace_records: list[dict[str, Any]] = []
     failures = 0
     timings: list[tuple[str, float, float, float]] = []
 
@@ -432,6 +453,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "tool_calls": result.tool_calls,
                 "state_hash": result.state_hash,
             }
+            trace = dict(result.trace or {})
+            trace.setdefault("id", sample_id)
+            trace.setdefault("stop_reason", "final")
+            trace_records.append(trace)
             status = f"{len(result.tool_calls)} tool call(s)"
             timings.append(
                 (sample_id, result.asr_time, result.llm_time, result.total_time)
@@ -458,6 +483,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "tool_calls": env.get_tool_calls(),
                 "state_hash": env.get_state_hash(),
             }
+            agent_trace = getattr(pipeline.agent, "last_trace", None)
+            trace = dict(agent_trace) if isinstance(agent_trace, dict) else {}
+            trace.update(
+                {
+                    "id": sample_id,
+                    "stop_reason": "error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            )
+            trace.setdefault("turns", 0)
+            trace.setdefault("prompt_tokens", [])
+            trace.setdefault("generated_tokens", [])
+            trace.setdefault("rejected_calls", [])
+            trace.setdefault("dropped_arguments", [])
+            trace.setdefault("cache_hits", 0)
+            trace.setdefault("context_trimmed", False)
+            trace.setdefault("trimmed_history_turns", 0)
+            trace.setdefault("trimmed_tool_groups", 0)
+            trace["tool_calls"] = env.get_tool_calls()
+            trace["state_hash"] = env.get_state_hash()
+            trace_records.append(trace)
             status = f"FAILED ({type(exc).__name__})"
 
         records.append(record)
@@ -481,6 +527,28 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     written = write_jsonl(output_path, records)
     print(f"\nWrote {written} line(s) to {output_path}")
+    trace_written = write_jsonl(trace_path, trace_records)
+    print(f"Wrote {trace_written} trace line(s) to {trace_path}")
+    if trace_records:
+        stop_counts = Counter(
+            str(trace.get("stop_reason") or "unknown") for trace in trace_records
+        )
+        rejected = sum(
+            len(trace.get("rejected_calls") or []) for trace in trace_records
+        )
+        dropped = sum(
+            len(trace.get("dropped_arguments") or []) for trace in trace_records
+        )
+        trimmed = sum(
+            1 for trace in trace_records if trace.get("context_trimmed")
+        )
+        print(
+            "Trace summary: "
+            f"stop_reason={dict(stop_counts)} "
+            f"rejected_calls={rejected} "
+            f"dropped_arguments={dropped} "
+            f"context_trimmed={trimmed}"
+        )
     _print_latency_summary(timings, args.latency_warn, failures)
     asr_misses = getattr(pipeline.asr, "missing_count", 0)
     if asr_misses:

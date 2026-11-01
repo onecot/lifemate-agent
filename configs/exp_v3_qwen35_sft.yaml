@@ -13,10 +13,10 @@
 #     the training formatter in train/qwen35_format.py.
 #
 # Guards:
-#   - DROP_ARGS removes optional parameters the gold almost never passes.
+#   - DROP_ARGS removes optional parameters unless the user mentioned the value.
 #   - IdGuard rejects invented/wrong-kind ids before env.call().
 #   - Rejected calls are feedback to the LLM, never submission calls.
-#   - Repeated (tool, arguments) calls return the cached result.
+#   - Repeated read calls return the cached result; writes may repeat by turn.
 # =============================================================================
 
 asr:
@@ -49,6 +49,9 @@ llm:
   max_turns: 8
   temperature: 0.0
   max_new_tokens: 768
+  # Hard prompt budget: the agent trims the oldest history turns before a
+  # generation would exceed this window.
+  max_context_tokens: 16384
   # Soft budget: keep the calls already made instead of risking the 30 s limit.
   # 28 s leaves ~2 s for ASR/parse on the 30 s rule; the transformers path is
   # slower than the reference vLLM (public_0002 needs ~26 s for its first turn).

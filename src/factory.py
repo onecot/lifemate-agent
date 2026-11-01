@@ -6,7 +6,7 @@ from typing import Any, Mapping
 
 from .asr import BaseASR, DummyASR, FileASR, ZipformerASR
 from .config import AppConfig
-from .llm import BaseAgent, DummyAgent, QwenAgent
+from .llm import BaseAgent, DummyAgent, QwenAgent, VLLMAgent
 from .pipeline import LifeMatePipeline
 from .utils.checkpoints import default_checkpoint_dir, looks_like_repo_id
 from .utils.paths import resolve_project_path
@@ -187,6 +187,7 @@ def build_agent(
             max_turns=max_turns,
             temperature=config.llm.temperature,
             max_new_tokens=config.llm.max_new_tokens,
+            max_context_tokens=config.llm.max_context_tokens,
             max_seconds=config.llm.max_seconds,
             catalog=catalog,
             validator_config=config.validator,
@@ -195,7 +196,31 @@ def build_agent(
             **options,
         )
 
-    raise ValueError(f"Unknown agent plug-in {name!r}; expected one of: dummy, qwen")
+    if name in {"vllm", "vllm_agent"}:
+        options.pop("drop_empty_arguments", None)
+        use_native = bool(options.pop("use_native_tool_calling", True))
+        model_path = _checkpoint_path(
+            config.llm.model_path, config.llm.repo_id, "llm"
+        )
+        return VLLMAgent(
+            model_path=model_path,
+            local_files_only=config.llm.local_files_only,
+            device=config.llm.device,
+            max_turns=max_turns,
+            temperature=config.llm.temperature,
+            max_new_tokens=config.llm.max_new_tokens,
+            max_context_tokens=config.llm.max_context_tokens,
+            max_seconds=config.llm.max_seconds,
+            catalog=catalog,
+            validator_config=config.validator,
+            use_native_tool_calling=use_native,
+            hf_home=config.runtime.hf_home,
+            **options,
+        )
+
+    raise ValueError(
+        f"Unknown agent plug-in {name!r}; expected one of: dummy, qwen, vllm"
+    )
 
 
 def build_pipeline(

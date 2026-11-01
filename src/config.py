@@ -60,9 +60,12 @@ class LLMConfig:
     max_turns: int = 8
     temperature: float = 0.0
     max_new_tokens: int = 512
+    #: Hard prompt budget.  The agent trims the oldest history turns before a
+    #: generation would exceed this window.
+    max_context_tokens: int = 16384
     #: Soft LLM budget per sample in seconds (0 = no budget).  The loop stops
     #: before starting another turn once the budget is exhausted, keeping the
-    #: calls already executed.  The 57.94 pipeline uses 22 s.
+    #: calls already executed.  v3/v4 configurations use 28 s.
     max_seconds: float = 0.0
     options: dict[str, Any] = field(default_factory=dict)
 
@@ -237,6 +240,7 @@ def load_config(path: str | Path) -> AppConfig:
         max_turns=_integer(llm_raw, "max_turns", 8),
         temperature=_floating(llm_raw, "temperature", 0.0),
         max_new_tokens=_integer(llm_raw, "max_new_tokens", 512),
+        max_context_tokens=_integer(llm_raw, "max_context_tokens", 16_384),
         max_seconds=_floating(llm_raw, "max_seconds", 0.0),
         options=_mapping(llm_raw, "options"),
     )
@@ -275,6 +279,12 @@ def load_config(path: str | Path) -> AppConfig:
         raise ConfigError("'llm.temperature' must be non-negative")
     if llm.max_new_tokens < 1:
         raise ConfigError("'llm.max_new_tokens' must be at least 1")
+    if llm.max_context_tokens < 1:
+        raise ConfigError("'llm.max_context_tokens' must be at least 1")
+    if llm.max_context_tokens <= llm.max_new_tokens:
+        raise ConfigError(
+            "'llm.max_context_tokens' must be greater than 'llm.max_new_tokens'"
+        )
     if llm.max_seconds < 0:
         raise ConfigError("'llm.max_seconds' must be non-negative")
     if runtime.batch_size < 1:

@@ -40,6 +40,7 @@ llm:
   max_turns: 8
   temperature: 0.0
   max_new_tokens: 768
+  max_context_tokens: 16384
   max_seconds: 22.0
   options:
     torch_dtype: auto

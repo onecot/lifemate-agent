@@ -29,18 +29,21 @@ from src.config import (  # noqa: E402
     ValidatorConfig,
     load_config,
 )
+from src.factory import build_agent  # noqa: E402
 from src.llm.prompt import (  # noqa: E402
     build_native_messages,
     build_native_system_prompt,
     native_tool_schemas,
 )
 from src.llm.qwen_agent import QwenAgent, parse_turn  # noqa: E402
+from src.llm.vllm_agent import VLLMAgent  # noqa: E402
 from src.pipeline import LifeMatePipeline  # noqa: E402
 from src.validator.grounding import ground_arguments  # noqa: E402
 from src.validator.guards import (  # noqa: E402
     DROP_ARGS,
     IdGuard,
     drop_optional_arguments,
+    optional_arguments_dropped,
 )
 from src.validator.validator import ToolExecutor  # noqa: E402
 
@@ -92,10 +95,11 @@ def tool(
     properties: dict | None = None,
     required: list[str] | None = None,
     description: str = "test tool",
+    kind: str = "read",
 ) -> dict:
     return {
         "name": name,
-        "kind": "read",
+        "kind": kind,
         "description": description,
         "parameters": {
             "type": "object",
@@ -256,6 +260,108 @@ class TestGuards(unittest.TestCase):
             {"date": "2026-11-03", "location": "Đà Nẵng"},
         )
 
+    def test_drop_args_keeps_values_the_user_said(self) -> None:
+        cases = [
+            (
+                "ride_hailing.book",
+                {"payment": "ewallet", "pickup": "nhà"},
+                "gọi xe bốn chỗ về nhà, cũng trả ví nhé",
+                {"payment": "ewallet", "pickup": "nhà"},
+            ),
+            (
+                "flights.book",
+                {"seat_class": "business", "flight_id": "fl_05"},
+                "lấy thương gia đi",
+                {"seat_class": "business", "flight_id": "fl_05"},
+            ),
+            (
+                "tasks.add",
+                {"priority": "high", "title": "Coi đá banh"},
+                "ưu tiên giống cái mua quà",
+                {"priority": "high", "title": "Coi đá banh"},
+            ),
+            (
+                "food_delivery.place_order",
+                {"payment": "ewallet", "restaurant_id": "rest_1"},
+                "trả bằng ví nha",
+                {"payment": "ewallet", "restaurant_id": "rest_1"},
+            ),
+        ]
+        for tool_name, arguments, utterance, expected in cases:
+            with self.subTest(tool_name=tool_name):
+                self.assertEqual(
+                    drop_optional_arguments(
+                        tool_name,
+                        arguments,
+                        None,
+                        utterance=utterance,
+                    ),
+                    expected,
+                )
+
+    def test_drop_args_still_drops_unmentioned_values(self) -> None:
+        arguments = {"date": "2026-11-03", "location": "Hà Nội"}
+        self.assertEqual(
+            drop_optional_arguments(
+                "weather.get_forecast",
+                arguments,
+                None,
+                utterance="xem thời tiết ngày mai",
+            ),
+            {"date": "2026-11-03"},
+        )
+        self.assertEqual(
+            optional_arguments_dropped(
+                "weather.get_forecast",
+                arguments,
+                None,
+                utterance="xem thời tiết ngày mai",
+            ),
+            {"location": "Hà Nội"},
+        )
+
+    def test_drop_args_keeps_profile_values(self) -> None:
+        ctx = {
+            "user_profile": {
+                "home_address": "1 Nguyễn Văn Linh, Đà Nẵng",
+            }
+        }
+        self.assertEqual(
+            drop_optional_arguments(
+                "food_delivery.place_order",
+                {"address": "1 Nguyễn Văn Linh, Đà Nẵng"},
+                None,
+                utterance="giao đồ ăn",
+                context=ctx,
+            ),
+            {"address": "1 Nguyễn Văn Linh, Đà Nẵng"},
+        )
+
+    def test_drop_args_keeps_a_mentioned_date_range(self) -> None:
+        ctx = {"current_time": "2026-11-02T08:00:00+07:00"}
+        this_week = {"date_from": "2026-11-02", "date_to": "2026-11-08"}
+        self.assertEqual(
+            drop_optional_arguments(
+                "calendar.list_events",
+                this_week,
+                None,
+                utterance="xem lịch tuần này",
+                context=ctx,
+            ),
+            this_week,
+        )
+        # A range for a different week was not the one the user mentioned.
+        self.assertEqual(
+            drop_optional_arguments(
+                "calendar.list_events",
+                {"date_from": "2026-12-02", "date_to": "2026-12-08"},
+                None,
+                utterance="xem lịch tuần này",
+                context=ctx,
+            ),
+            {},
+        )
+
     def test_place_grounding(self) -> None:
         ctx = context([])
         self.assertEqual(
@@ -408,7 +514,7 @@ class TestAgentLoop(unittest.TestCase):
             + xml_call(
                 "weather.get_forecast",
                 "<parameter=date>\n2026-11-03\n</parameter>\n"
-                "<parameter=location>\nĐà Nẵng\n</parameter>\n",
+                "<parameter=location>\nHà Nội\n</parameter>\n",
             )
         )
         turns = iter([raw, "Xong."])
@@ -444,6 +550,12 @@ class TestAgentLoop(unittest.TestCase):
             ],
         )
         self.assertEqual(calls, env.calls)
+        self.assertEqual(agent.last_trace["turns"], 2)
+        self.assertEqual(agent.last_trace["stop_reason"], "final")
+        self.assertEqual(
+            [entry["key"] for entry in agent.last_trace["dropped_arguments"]],
+            ["location"],
+        )
 
     def test_repeated_call_is_cached(self) -> None:
         alarm = tool("alarm.list")
@@ -543,6 +655,230 @@ class TestAgentLoop(unittest.TestCase):
         # shape, not the ExecutionResult wrapper.
         self.assertNotIn('"executed"', feedback)
         self.assertNotIn('"validation_error"', feedback)
+        self.assertEqual(agent.last_trace["stop_reason"], "final")
+        self.assertEqual(agent.last_trace["turns"], 2)
+        self.assertEqual(len(agent.last_trace["rejected_calls"]), 1)
+        self.assertEqual(
+            agent.last_trace["rejected_calls"][0]["stage"], "id_guard"
+        )
+
+
+class TestWriteCache(unittest.TestCase):
+    def _make_agent(self, turns: list[str], spec: dict) -> QwenAgent:
+        iterator = iter(turns)
+        return QwenAgent(
+            model_path="",
+            generator=lambda messages: next(iterator),
+            catalog=spec,
+            use_native_tool_calling=True,
+            max_turns=8,
+        )
+
+    def test_write_repeats_in_a_later_turn(self) -> None:
+        redeem = tool(
+            "loyalty.redeem",
+            {"program": {"type": "string"}},
+            ["program"],
+            kind="write",
+        )
+        spec = catalog(redeem)
+        ctx = context(["loyalty.redeem"])
+        env = FakeEnv(
+            allowed={"loyalty.redeem"},
+            required={"loyalty.redeem": {"program"}},
+        )
+        raw = xml_call(
+            "loyalty.redeem",
+            "<parameter=program>\nprog_815\n</parameter>\n",
+        )
+        agent = self._make_agent([raw, raw, "Xong."], spec)
+
+        calls, _ = agent.run("đổi điểm hai lần", ctx, env)
+
+        # The gold data contains intentional duplicate writes in separate
+        # turns; the cache must not swallow the second redemption.
+        self.assertEqual(len(env.calls), 2)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(agent.last_trace["cache_hits"], 0)
+        self.assertEqual(agent.last_trace["stop_reason"], "final")
+
+    def test_write_duplicate_in_the_same_turn_is_deduped(self) -> None:
+        redeem = tool(
+            "loyalty.redeem",
+            {"program": {"type": "string"}},
+            ["program"],
+            kind="write",
+        )
+        spec = catalog(redeem)
+        ctx = context(["loyalty.redeem"])
+        env = FakeEnv(
+            allowed={"loyalty.redeem"},
+            required={"loyalty.redeem": {"program"}},
+        )
+        raw = (
+            xml_call(
+                "loyalty.redeem",
+                "<parameter=program>\nprog_815\n</parameter>\n",
+            )
+            + "\n"
+            + xml_call(
+                "loyalty.redeem",
+                "<parameter=program>\nprog_815\n</parameter>\n",
+            )
+        )
+        agent = self._make_agent([raw, "Xong."], spec)
+
+        agent.run("đổi điểm", ctx, env)
+
+        self.assertEqual(len(env.calls), 1)
+        self.assertEqual(agent.last_trace["cache_hits"], 1)
+
+
+class _FakeTokenizer:
+    """Tiny deterministic tokenizer for the context-fitting unit test."""
+
+    def apply_chat_template(
+        self,
+        messages: list[dict],
+        tokenize: bool = False,
+        add_generation_prompt: bool = True,
+        **kwargs: object,
+    ) -> str:
+        return "\n".join(json.dumps(message, ensure_ascii=False) for message in messages)
+
+    def __call__(self, text: str) -> dict:
+        return {"input_ids": list(range(len(text.split())))}
+
+    def decode(self, ids: list[int], skip_special_tokens: bool = True) -> str:
+        return " ".join(str(item) for item in ids)
+
+
+class TestContextGuard(unittest.TestCase):
+    def test_oldest_history_is_trimmed_before_the_final_request(self) -> None:
+        agent = QwenAgent(
+            model_path="",
+            generator=lambda messages: "Xong.",
+            max_context_tokens=16_384,
+            max_new_tokens=10,
+        )
+        agent._tokenizer = _FakeTokenizer()
+        messages: list[dict] = [{"role": "system", "content": "system rules"}]
+        for index in range(4):
+            messages.append(
+                {
+                    "role": "user",
+                    "content": f"history user {index} " + "x " * 30,
+                }
+            )
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "type": "function",
+                            "function": {
+                                "name": "test.read",
+                                "arguments": {"index": index},
+                            },
+                        }
+                    ],
+                }
+            )
+            messages.append(
+                {"role": "tool", "content": json.dumps({"ok": True, "id": index})}
+            )
+        messages.append(
+            {"role": "user", "content": "FINAL_REQUEST_MARKER " + "y " * 10}
+        )
+        messages.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "type": "function",
+                        "function": {"name": "test.read", "arguments": {}},
+                    }
+                ],
+            }
+        )
+        messages.append({"role": "tool", "content": json.dumps({"ok": True})})
+
+        initial = agent._count_prompt_tokens(agent._render_prompt(messages, None))
+        # Make the budget 10 tokens smaller than the initial prompt so at
+        # least one (but not all) history turn has to go.
+        agent.max_context_tokens = (
+            initial - 10 + agent.max_new_tokens + 64
+        )
+
+        fitted, _, stats = agent._fit_context(messages, None)
+
+        self.assertTrue(stats["context_trimmed"])
+        self.assertGreaterEqual(stats["trimmed_history_turns"], 1)
+        self.assertEqual(fitted[0]["role"], "system")
+        joined = "\n".join(
+            str(message.get("content") or "") for message in fitted
+        )
+        self.assertIn("FINAL_REQUEST_MARKER", joined)
+        history_users = [
+            message
+            for message in fitted
+            if message["role"] == "user"
+            and str(message.get("content") or "").startswith("history user")
+        ]
+        self.assertLess(len(history_users), 4)
+
+
+class TestVLLMAgent(unittest.TestCase):
+    def test_v4_config_builds_vllm_agent(self) -> None:
+        config = load_config(TANLM / "configs" / "exp_v4_vllm.yaml")
+        agent = build_agent(config, catalog=None, dry_run=False)
+        self.assertIsInstance(agent, VLLMAgent)
+        self.assertEqual(agent.speculative_method, "mtp")
+        self.assertEqual(agent.num_speculative_tokens, 2)
+        self.assertTrue(agent.enable_prefix_caching)
+        self.assertEqual(agent.gpu_memory_utilization, 0.45)
+        self.assertIsNone(agent._llm)  # construction must not load vLLM
+
+    def test_mtp2_speculative_config(self) -> None:
+        agent = VLLMAgent(
+            model_path="",
+            generator=lambda messages: "Xong.",
+            speculative_method="mtp",
+            num_speculative_tokens=2,
+        )
+        self.assertEqual(
+            agent._speculative_config(),
+            {"method": "mtp", "num_speculative_tokens": 2},
+        )
+        disabled = VLLMAgent(
+            model_path="",
+            generator=lambda messages: "Xong.",
+            speculative_method="none",
+        )
+        self.assertIsNone(disabled._speculative_config())
+
+    def test_shared_react_loop_with_generator(self) -> None:
+        alarm = tool("alarm.list")
+        spec = catalog(alarm)
+        ctx = context(["alarm.list"])
+        env = FakeEnv(allowed={"alarm.list"})
+        turns = iter([xml_call("alarm.list"), "Xong."])
+        agent = VLLMAgent(
+            model_path="",
+            generator=lambda messages: next(turns),
+            catalog=spec,
+            use_native_tool_calling=True,
+            max_turns=8,
+        )
+
+        calls, _ = agent.run("xem báo thức", ctx, env)
+
+        self.assertEqual(len(env.calls), 1)
+        self.assertEqual(calls, env.calls)
+        self.assertEqual(agent.last_trace["turns"], 2)
+        self.assertEqual(agent.last_trace["stop_reason"], "final")
 
 
 class TestFileASRHistoryFallback(unittest.TestCase):
