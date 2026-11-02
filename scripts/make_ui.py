@@ -1186,7 +1186,7 @@ function renderAudioNote() {
   if (!total) { note.hidden = true; return; }
   const available = num(audio.available);
   note.hidden = false;
-  note.textContent = `Raw audio: ${available}/${total} sample có audio path/link. Audio không được nhúng vào file HTML; player chỉ hoạt động khi mở tại đúng cây thư mục (hoặc serve từ repo root). Khi copy HTML sang máy khác, cần copy kèm audio hoặc dùng server.`;
+  note.textContent = `Raw audio: ${available}/${total} sample có audio path/link. Audio không được nhúng vào file HTML; player tự thử các path tương đối ../../../, ../../, ../ để hợp cả layout Dataset nằm trong repo hoặc cạnh repo. Khi copy HTML sang máy khác, cần copy kèm audio hoặc dùng server.`;
 }
 
 function initControls() {
@@ -1373,6 +1373,45 @@ function guardPanel(row) {
   </div>`;
 }
 
+function audioCandidates(url) {
+  const out = [];
+  let current = String(url || "");
+  while (current && !out.includes(current)) {
+    out.push(current);
+    if (current.startsWith("../")) current = current.slice(3);
+    else break;
+  }
+  return out;
+}
+
+function wireAudio(root) {
+  root.querySelectorAll("audio[data-srcs]").forEach(audio => {
+    if (audio.dataset.wired) return;
+    audio.dataset.wired = "1";
+    let urls = [];
+    try {
+      urls = JSON.parse(audio.dataset.srcs || "[]");
+    } catch (_) {
+      urls = [];
+    }
+    let index = 0;
+    const fail = () => {
+      if (audio.dataset.failed) return;
+      if (index >= urls.length) {
+        audio.dataset.failed = "1";
+        const note = document.createElement("span");
+        note.className = "audio-missing";
+        note.textContent = "không tìm thấy audio ở các path đã thử";
+        audio.insertAdjacentElement("afterend", note);
+        return;
+      }
+      audio.src = urls[index++];
+    };
+    audio.addEventListener("error", fail);
+    fail();
+  });
+}
+
 function audioPlayer(row) {
   const path = row.audio || "";
   if (!path) {
@@ -1384,9 +1423,10 @@ function audioPlayer(row) {
   const goldText = row.audio_text
     ? `<div class="muted small">dataset audio_text: ${E(row.audio_text)}</div>`
     : "";
+  const sources = audioCandidates(row.audio_url);
   return `<div class="audio-row">
     <span class="audio-label">Raw audio</span>
-    <audio controls preload="none" src="${E(row.audio_url)}"></audio>
+    <audio controls preload="none" data-srcs="${E(JSON.stringify(sources))}"></audio>
     <span class="audio-path">${E(path)}</span>
     ${goldText}
   </div>`;
@@ -1401,7 +1441,7 @@ function historyPanel(row) {
     const calls = arr(item.tool_calls).map(call => callName(call)).filter(Boolean);
     const audio = item.audio
       ? (item.audio_url
-        ? `<audio controls preload="none" src="${E(item.audio_url)}"></audio>`
+        ? `<audio controls preload="none" data-srcs="${E(JSON.stringify(audioCandidates(item.audio_url)))}"></audio>`
         : `<span class="audio-missing">audio not found: ${E(item.audio)}</span>`)
       : "";
     const role = item.role === "user" ? "👤" : "🤖";
@@ -1562,6 +1602,7 @@ function render() {
   document.getElementById("list").innerHTML = view.length
     ? view.map(card).join("")
     : `<div class="empty">Không có sample nào khớp bộ lọc hiện tại.</div>`;
+  wireAudio(document.getElementById("list"));
   document.getElementById("pageinfo").textContent =
     `${filtered.length} samples · page ${state.page + 1}/${pages}`;
   document.getElementById("prev").disabled = state.page <= 0;

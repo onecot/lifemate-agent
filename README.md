@@ -446,9 +446,11 @@ Tính năng:
   chỉ có khi chạy train/dev với `--eval`;
 - Trace hiện không lưu raw model text: UI ghi chú và hiển thị các call đề xuất;
   executed calls nằm ở bảng riêng;
-- Audio dùng URL tương đối từ vị trí HTML, **không được nhúng** vào file. Mở
-  `file://` tại đúng cây thư mục, hoặc serve từ repo root (`ZaloAI/`) thì
-  player mới phát được; copy riêng file HTML sang máy khác sẽ mất audio.
+- Audio dùng URL tương đối từ vị trí HTML, **không được nhúng** vào file.
+  Player tự thử các path `../../../`, `../../`, `../` để hợp cả layout `Dataset`
+  nằm trong repo hoặc cạnh repo. Nếu vẫn lỗi (đặc biệt trên macOS với
+  `file://`), serve từ repo root (`ZaloAI/`) qua HTTP; copy riêng file HTML
+  sang máy khác sẽ mất audio.
 
 Artifact mẫu: `reports/ui/inspect.html` (634 sample v4, ~3,1 MB).
 
