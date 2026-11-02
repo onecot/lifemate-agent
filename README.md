@@ -16,6 +16,8 @@ tanlm/
 │   ├── download_models.py    # tải weights vào checkpoints/
 │   ├── check_models.py       # load thử ASR/LLM
 │   ├── eval_local.py         # chấm State Hash / P-R-F1 trên train/dev
+│   ├── make_ui.py            # HTML trace/eval inspector tự chứa
+│   ├── inspect_ui.py         # Streamlit inspector (tuỳ chọn)
 │   ├── prepare_dev_eval.py   # dựng dev 219 mẫu gold-text
 │   ├── prepare_mtp_checkpoint.py  # khôi phục mtp.* cho vLLM MTP2
 │   ├── run_dev_ablation.sh   # ma trận A/B/C/D trên dev 219
@@ -28,7 +30,7 @@ tanlm/
 │   ├── export_model.py       # merge adapter -> merged/
 │   └── launch_sft.sh         # wrapper nohup cho SFT
 ├── tests/                    # unittest: agent, guard, context, progress
-├── reports/                  # audit, validation, lịch sử submission
+├── reports/                  # audit, validation, lịch sử submission, reports/ui/
 ├── src/
 │   ├── types.py              # ToolEnv Protocol + type aliases
 │   ├── config.py             # YAML -> typed dataclasses
@@ -380,6 +382,110 @@ prefix caching). Chi tiết + kế hoạch v5: `reports/v4_ablation_and_v5_plan.
 - Tổng hợp: `python scripts/summarize_ablation.py` (tự chọn thư mục retry mới
   nhất của mỗi arm, in JSONL kèm `artifact`).
 
+### 11. Web UI soi trace / eval
+
+Có hai lựa chọn: `make_ui.py` để mở nhanh một file HTML tự chứa, hoặc
+`inspect_ui.py` khi cần dashboard Streamlit đầy đủ.
+
+#### 11.1 Static self-contained (`scripts/make_ui.py`)
+
+Sinh **một file HTML duy nhất**, nhúng JSON + CSS/JS inline và render theo
+trang (40 sample/trang). Không cần HTTP server, không CDN, không thư viện
+ngoài; mở trực tiếp bằng `file://`.
+
+```bash
+cd tanlm
+
+python scripts/make_ui.py \
+  --trace outputs/trace_public_v4_vllm.jsonl \
+  --submission submission_public_v4_vllm.jsonl \
+  --split-file ../Dataset/public_test/public_test.jsonl \
+  --out reports/ui/inspect.html
+```
+
+Mở `reports/ui/inspect.html` bằng trình duyệt. `--out` mặc định là
+`reports/ui/inspect.html`; script từ chối ghi ra ngoài `tanlm/`.
+
+Với train/dev có nhãn, thêm eval để xem gold state hash/score:
+
+```bash
+python scripts/make_ui.py \
+  --trace outputs/ablation/A_transformers_v3/trace.jsonl \
+  --submission outputs/ablation/A_transformers_v3/submission.jsonl \
+  --split-file outputs/dev_eval/dev/dev.jsonl \
+  --eval outputs/ablation/A_transformers_v3/eval.json \
+  --out reports/ui/inspect_dev.html
+```
+
+Nếu bỏ `--eval`, script tự dùng `eval.json` nằm cạnh `submission.jsonl`.
+
+Input:
+
+- `--trace` (bắt buộc): `trace.jsonl`;
+- `--submission` (tuỳ chọn): đối chiếu **trace ↔ submission** và calls;
+- `--split-file` (tuỳ chọn): join `context`, `history`, `label.tool_calls`,
+  audio;
+- `--eval` (tuỳ chọn): `eval.json` của train/dev, cung cấp gold state hash,
+  score, M/U/G và gold calls. Nếu không truyền, script tự dùng `eval.json`
+  cạnh `submission.jsonl` (nếu có);
+- `--out`: file HTML; `--title`: tiêu đề trang.
+
+Tính năng:
+
+- Header: số sample, latency mean/p50/p95/max, tổng tool calls, phân bố
+  `stop_reason`, guards, trace↔submission, gold eval (nếu có);
+- Filter: search `sample_id`/transcript/tool; stop reason; có/không rejected;
+  có/không dropped args; app domain; gold/eval (nếu có); sort latency/id/số
+  call; phân trang 40;
+- Card: transcript, **raw audio** + `dataset audio_text` (nếu có), history
+  turns kèm audio, context/profile, bảng ReAct Turns (prompt, generated,
+  raw/proposed calls), Guard Panel (`IdGuard`, `Validate`, `DROP_ARGS` + lý do),
+  Executed Calls, hash và Gold evaluation;
+- **Phân biệt rõ:** `trace ↔ submission` chỉ là kiểm tra consistency, không
+  phải gold. Public test **không có gold state hash** nên hiển thị `n/a`; gold
+  chỉ có khi chạy train/dev với `--eval`;
+- Trace hiện không lưu raw model text: UI ghi chú và hiển thị các call đề xuất;
+  executed calls nằm ở bảng riêng;
+- Audio dùng URL tương đối từ vị trí HTML, **không được nhúng** vào file. Mở
+  `file://` tại đúng cây thư mục, hoặc serve từ repo root (`ZaloAI/`) thì
+  player mới phát được; copy riêng file HTML sang máy khác sẽ mất audio.
+
+Artifact mẫu: `reports/ui/inspect.html` (634 sample v4, ~3,1 MB).
+
+#### 11.2 Streamlit (`scripts/inspect_ui.py`)
+
+Nếu môi trường chưa có Streamlit, cài vào một môi trường nhẹ (không cần vLLM
+env) rồi chạy từ `tanlm/` (đã test với Streamlit 1.65):
+
+```bash
+python -m pip install "streamlit>=1.30"
+streamlit run scripts/inspect_ui.py --server.port 8501
+```
+
+Mở `http://localhost:8501`. Nếu chạy trên máy remote, thêm
+`--server.address 0.0.0.0`.
+
+UI tự quét `outputs/` và ghép theo `sample_id`:
+
+- `outputs/ablation/*/trace.jsonl` + `submission.jsonl` + `eval.json`;
+- top-level `outputs/trace*.jsonl` + `submission_*.jsonl` (fallback cả
+  `submission_public_v4_vllm.jsonl` ở root `tanlm/`);
+- labels từ `eval.json.summary.labels`, `outputs/dev_eval/dev/dev.jsonl`,
+  `train/dev.jsonl` (nếu có), `Dataset/train/train.jsonl` hoặc
+  `Dataset/public_test/public_test.jsonl`.
+
+Tính năng: chọn run; multi-select lỗi (`State Mismatch`, `Has Missing Calls`,
+`Has Extra Calls`, `Has Wrong Args`, `Has Guard Rejections`); lọc app domain;
+tìm theo `sample_id`; bảng overview (Local Score, State Match Rate, F1,
+Missing/Extra/Wrong Args, median latency); Gold vs Pred call diff có màu;
+trajectory từng turn với prompt tokens, XML dựng lại từ parsed calls, cảnh báo
+`IdGuard`/`DROP_ARGS`, và tool observation replay read-only bằng `zaic_tools`
+(toggle trong sidebar). Public test không có nhãn gold nên các chỉ số match để
+`n/a`; dùng ablation dev A/B/C/D để so sánh Gold vs Pred đầy đủ.
+
+Data loader dùng `@st.cache_data`, chỉ đọc artifact — không sửa pipeline,
+`Dataset/` hay file submission.
+
 ## Lịch sử version & báo cáo
 
 | Version | Config | Public score | Ghi chú |
@@ -500,7 +606,8 @@ Mỗi dòng:
 ## An toàn dữ liệu
 
 - Mọi file sinh ra bởi project nằm trong `tanlm/`:
-  `.cache/huggingface/`, `checkpoints/`, `outputs/`, `submission*.jsonl`.
+  `.cache/huggingface/`, `checkpoints/`, `outputs/`, `reports/ui/`,
+  `submission*.jsonl`. `make_ui.py` từ chối `--out` nằm ngoài `tanlm/`.
 - `sys.dont_write_bytecode = True` trước khi import `zaic_tools` để không tạo
   `__pycache__` trong `Dataset/`.
 - Không đọc trực tiếp `state.json`; mọi dữ liệu đi qua `ToolEnv`.

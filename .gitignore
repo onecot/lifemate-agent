@@ -52,6 +52,9 @@ logs/
 *.log
 *.tmp
 
+# Generated UI report (may contain dataset context; regenerate with scripts/make_ui.py)
+reports/ui/
+
 # Notebook checkpoints
 .ipynb_checkpoints/
 
