@@ -22,13 +22,17 @@ ENV_ROOT="${TANLM_ENV_ROOT:-$TANLM_ROOT/../env}"
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
 export HF_HOME="${HF_HOME:-$TANLM_ROOT/.cache/huggingface}"
 export HF_HUB_CACHE="${HF_HUB_CACHE:-$HF_HOME/hub}"
-export PYTHONPATH="$ENV_ROOT/qwen35-py310-tfm5.20:$ENV_ROOT/venv-se-py310-torch2.6/lib/python3.10/site-packages${PYTHONPATH:+:$PYTHONPATH}"
 export TOKENIZERS_PARALLELISM=false
 export PYTHONUNBUFFERED=1
 export PYTHONDONTWRITEBYTECODE=1
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
-PY="${TANLM_PY:-$ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20/bin/python}"
+PY="${TANLM_PY:-$TANLM_ROOT/.venv/bin/python}"
+if [[ ! -x "$PY" && -x "$ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20/bin/python" ]]; then
+  echo "Local .venv not found; falling back to $ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20" >&2
+  PY="$ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20/bin/python"
+  export PYTHONPATH="$ENV_ROOT/qwen35-py310-tfm5.20:$ENV_ROOT/venv-se-py310-torch2.6/lib/python3.10/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+fi
 MODEL="${TANLM_QWEN35_MODEL:-$ENV_ROOT/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a}"
 
 if [[ ! -x "$PY" ]]; then

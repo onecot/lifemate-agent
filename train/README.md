@@ -10,21 +10,23 @@ Thư mục này chứa hai script độc lập, chỉ ghi dữ liệu trong `tan
 
 ## 1. Môi trường
 
-Qwen3.5 cần transformers 5.x; env này đã có sẵn trên máy. Khai báo một lần
-(đường dẫn tùy máy):
+Qwen3.5 cần transformers 5.x. Env tự chứa nằm trong `tanlm/.venv` (tạo bằng
+`./scripts/setup_env.sh`); không cần `PYTHONPATH` bên ngoài. Khai báo một lần:
 
 ```bash
 TANLM_ROOT=$(pwd)                # chạy từ tanlm/
-ENV_ROOT="$TANLM_ROOT/../env"    # nơi chứa các venv dùng chung
+ENV_ROOT="$TANLM_ROOT/../env"    # chỉ dùng cho model cache/fallback
 ```
 
 ```bash
 cd "$TANLM_ROOT"
 
-export PYTHONPATH=$ENV_ROOT/qwen35-py310-tfm5.20:$ENV_ROOT/venv-se-py310-torch2.6/lib/python3.10/site-packages
-PY=$ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20/bin/python
-MODEL=$ENV_ROOT/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+PY="$TANLM_ROOT/.venv/bin/python"
+MODEL="${TANLM_QWEN35_MODEL:-$ENV_ROOT/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a}"
 ```
+
+Nếu không tạo `.venv`, `train/launch_sft.sh` tự fallback sang env dùng chung
+`$ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20`.
 
 Không cần tải Hub: `--model` trỏ thẳng snapshot local và tokenizer dùng `local_files_only=True`.
 
@@ -66,9 +68,8 @@ Lệnh đầy đủ (không dùng launcher) ở dưới.
 ```bash
 cd "$TANLM_ROOT"
 
-export PYTHONPATH=$ENV_ROOT/qwen35-py310-tfm5.20:$ENV_ROOT/venv-se-py310-torch2.6/lib/python3.10/site-packages
-PY=$ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20/bin/python
-MODEL=$ENV_ROOT/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+PY="$TANLM_ROOT/.venv/bin/python"
+MODEL="${TANLM_QWEN35_MODEL:-$ENV_ROOT/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a}"
 
 mkdir -p outputs checkpoints/llm
 rm -f outputs/sft_qwen35.log
@@ -117,9 +118,8 @@ Sau khi train xong (hoặc sau epoch 1 nếu muốn thử):
 ```bash
 cd "$TANLM_ROOT"
 
-export PYTHONPATH=$ENV_ROOT/qwen35-py310-tfm5.20:$ENV_ROOT/venv-se-py310-torch2.6/lib/python3.10/site-packages
-PY=$ENV_ROOT/conda-zac-py310-torch2.6-tfm5.20/bin/python
-MODEL=$ENV_ROOT/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+PY="$TANLM_ROOT/.venv/bin/python"
+MODEL="${TANLM_QWEN35_MODEL:-$ENV_ROOT/hf_cache/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a}"
 
 nohup env CUDA_VISIBLE_DEVICES=0 PYTHONUNBUFFERED=1 \
   "$PY" train/export_model.py \

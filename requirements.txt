@@ -1,0 +1,44 @@
+# LifeMate main environment — Python 3.10
+# Covers: transformers agent, ZipFormer ASR, LoRA training/export, eval, UI.
+# This is the portable CPU env (macOS/Linux). GPU serving lives in
+# requirements-vllm.txt (Python 3.12, Linux/NVIDIA).
+#
+#   python3 -m venv .venv
+#   .venv/bin/python -m pip install -U pip setuptools wheel
+#   .venv/bin/python -m pip install -r requirements.txt
+#
+# PyTorch CUDA wheels come from the PyTorch index. On macOS the CPU wheels
+# are selected by the environment markers below; vLLM belongs to the separate
+# Python 3.12 requirements-vllm.txt environment.
+# CPU wheels keep the main env portable (macOS/Linux, no CUDA libs).
+# GPU inference uses the separate vLLM env / an existing CUDA env.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# Core model/runtime stack
+torch==2.6.0+cpu ; platform_system == "Linux"
+torchaudio==2.6.0+cpu ; platform_system == "Linux"
+torch==2.6.0 ; platform_system == "Darwin"
+torchaudio==2.6.0 ; platform_system == "Darwin"
+transformers==5.20.2
+tokenizers==0.23.3
+huggingface-hub==2.3.0
+safetensors==0.8.0
+accelerate==1.12.0
+peft==0.21.2
+bitsandbytes==0.50.2 ; platform_system == "Linux"
+
+# ASR / audio
+sentencepiece==0.2.2
+soundfile==0.14.0
+numpy==2.2.6
+scipy==1.15.3
+
+# Evaluation / utilities
+jiwer==4.0.0
+num2words==0.5.14
+tqdm==4.70.1
+PyYAML==6.0.3
+
+# Optional Streamlit inspector (scripts/inspect_ui.py).
+# scripts/make_ui.py itself only uses the Python standard library.
+streamlit==1.65.0

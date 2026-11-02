@@ -11,8 +11,13 @@ tanlm/
 ├── configs/                  # dummy, real, SFT v2/v3, vLLM v4, ablation dev A/B/C/D
 ├── checkpoints/              # weights thật (gitignored)
 ├── .cache/huggingface/       # HF_HOME mặc định (gitignored)
+├── .venv/                    # env chính Python 3.10 (gitignored)
+├── .venv-vllm/               # env vLLM Python 3.12 (gitignored)
+├── requirements.txt          # torch/transformers/ASR/UI (main env)
+├── requirements-vllm.txt     # vLLM 0.32 (py312, Linux GPU)
 ├── outputs/                  # submission, trace, log (gitignored)
 ├── scripts/
+│   ├── setup_env.sh          # tạo .venv / .venv-vllm trong tanlm/
 │   ├── download_models.py    # tải weights vào checkpoints/
 │   ├── check_models.py       # load thử ASR/LLM
 │   ├── eval_local.py         # chấm State Hash / P-R-F1 trên train/dev
@@ -131,17 +136,53 @@ Mặc định dry-run:
 
 ## Chạy model thật
 
-### 0. Chọn Python có torch/transformers
+### 0. Tạo môi trường tự chứa trong `tanlm/`
 
-`tanlm/.venv` chỉ đủ cho dry-run. Model thật cần `torch`, `transformers`,
-`sentencepiece`, `soundfile`, `torchaudio`, `huggingface_hub`. Trong workspace
-này có thể dùng:
+Các package nằm trong `tanlm/.venv` (Python 3.10: torch/transformers/ASR/UI)
+và `tanlm/.venv-vllm` (Python 3.12: vLLM 0.32). Cả hai đều bị gitignore.
 
 ```bash
-PY=$ENV_ROOT/venv-se-py310-torch2.6/bin/python
+cd tanlm
+
+# Env chính: torch + transformers + ASR + eval + Streamlit
+./scripts/setup_env.sh
+
+# Trên Linux GPU, cài thêm vLLM (Python 3.12):
+WITH_VLLM=1 ./scripts/setup_env.sh
+
+source .venv/bin/activate
+PY=$PWD/.venv/bin/python
+$PY -V
 ```
 
-Hoặc trỏ `PY` tới virtualenv của bạn.
+`requirements.txt` dùng torch CPU trên cả Linux/macOS để env nhẹ và portable;
+GPU serving dùng `.venv-vllm`/`requirements-vllm.txt` (Linux/NVIDIA), còn
+transformers/ASR có thể dùng env CUDA sẵn có nếu cần tốc độ. Nên dùng Python
+3.10–3.12; nếu `python3` trên máy là 3.13:
+
+```bash
+PYTHON=python3.12 ./scripts/setup_env.sh
+```
+
+Nếu không muốn dùng script:
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -U pip setuptools wheel
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+Nếu cần transformers/ASR chạy trên GPU Linux (thay cho torch CPU):
+
+```bash
+.venv/bin/python -m pip install \
+  --extra-index-url https://download.pytorch.org/whl/cu124 \
+  --force-reinstall torch==2.6.0+cu124 torchaudio==2.6.0+cu124
+```
+
+Trong workspace dùng chung vẫn có thể trỏ `PY` tới env có sẵn
+(`$ENV_ROOT/venv-se-py310-torch2.6/bin/python`), nhưng cách tự chứa là
+`tanlm/.venv`.
 
 ### 1. Tải weights vào `tanlm/checkpoints/`
 
@@ -329,12 +370,13 @@ trạng thái quyền đọc và bảng so sánh nằm trong
 
 - Config: `configs/exp_v4_vllm.yaml` (FileASR, native tool calling, 8 turns,
   cùng Guard P0 và trace như v3).
-- Runtime: Python 3.12 vLLM env
-  `env/vllm-py312/cpython-3.12.12-linux-x86_64-gnu/bin/python`.
+- Runtime: Python 3.12 vLLM env tự chứa
+  `.venv-vllm/bin/python` (tạo bằng `WITH_VLLM=1 ./scripts/setup_env.sh`);
+  fallback env dùng chung `env/vllm-py312/.../bin/python`.
 - MTP head: bản merge v3 được tạo bằng `AutoModelForCausalLM` nên thiếu
   `mtp.*`. Chạy một lần:
   ```bash
-  env/vllm-py312/cpython-3.12.12-linux-x86_64-gnu/bin/python \
+  .venv-vllm/bin/python \
     scripts/prepare_mtp_checkpoint.py \
     --checkpoint checkpoints/llm/qwen3.5_sft_v1/merged
   ```
@@ -348,7 +390,7 @@ trạng thái quyền đọc và bảng so sánh nằm trong
   trên GPU chia sẻ.
 - Smoke:
   ```bash
-  env/vllm-py312/cpython-3.12.12-linux-x86_64-gnu/bin/python \
+  .venv-vllm/bin/python \
     infer.py --config configs/exp_v4_vllm.yaml --limit 3
   ```
   Trace chi tiết ghi ở `outputs/trace.jsonl` (prompt tokens từng turn,
@@ -456,13 +498,15 @@ Artifact mẫu: `reports/ui/inspect.html` (634 sample v4, ~3,1 MB).
 
 #### 11.2 Streamlit (`scripts/inspect_ui.py`)
 
-Nếu môi trường chưa có Streamlit, cài vào một môi trường nhẹ (không cần vLLM
-env) rồi chạy từ `tanlm/` (đã test với Streamlit 1.65):
+Streamlit đã có trong `requirements.txt` của `.venv`. Chạy từ `tanlm/`
+(đã test với Streamlit 1.65):
 
 ```bash
-python -m pip install "streamlit>=1.30"
+source .venv/bin/activate
 streamlit run scripts/inspect_ui.py --server.port 8501
 ```
+
+Nếu chưa có, cài trong một env nhẹ: `pip install "streamlit>=1.30"`.
 
 Mở `http://localhost:8501`. Nếu chạy trên máy remote, thêm
 `--server.address 0.0.0.0`.

@@ -1,0 +1,31 @@
+# LifeMate vLLM serving environment — Python 3.12, Linux + NVIDIA GPU only.
+#
+# vLLM 0.32 and the transformers/ASR stack use different torch versions, so
+# this must live in a separate venv:
+#
+#   WITH_VLLM=1 ./scripts/setup_env.sh
+#
+# or manually:
+#   python3.12 -m venv .venv-vllm
+#   .venv-vllm/bin/python -m pip install -U pip setuptools wheel
+#   .venv-vllm/bin/python -m pip install -r requirements-vllm.txt
+#
+# macOS does not have vLLM/CUDA wheels; use requirements.txt + CPU torch there.
+# 0.32.0 is the wheel used by the validated v4 env; it is not currently
+# listed by `pip index` on this mirror, so pin the exact PyPI wheel URL.
+vllm @ https://files.pythonhosted.org/packages/a5/0d/0b15fda9a56ac485ebb607e466f0e3386c8c115bafeced6514298bd325b5/vllm-0.32.0-cp38-abi3-manylinux_2_28_x86_64.whl
+torch==2.13.0
+torchaudio==2.11.0
+transformers==5.19.0
+tokenizers==0.23.3
+huggingface-hub==2.3.0
+safetensors==0.8.0
+flashinfer-python==0.7.0.post1
+numpy==2.3.5
+pydantic==2.14.1
+sentencepiece==0.2.2
+soundfile==0.14.0
+jiwer==4.0.0
+num2words==0.5.14
+tqdm==4.70.1
+PyYAML==6.0.3
