@@ -1,0 +1,198 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 420" width="1120" height="420">
+  <defs>
+    <style>
+      .bg { fill: #FFFFFF; }
+      .title { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 24px; font-weight: 800; fill: #090D16; }
+      .hdr-txt { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 15px; font-weight: 800; fill: #FFFFFF; letter-spacing: 0.4px; }
+      .node-main { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 700; fill: #090D16; }
+      .node-sub { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 14.5px; font-weight: 600; fill: #1F2937; }
+      .mono { font-family: Menlo, Monaco, Consolas, monospace; font-size: 13.5px; font-weight: 700; }
+      .edge { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; }
+      .pill { fill: #FFFFFF; stroke-width: 2; }
+      .pill-txt { font-family: Menlo, Monaco, Consolas, monospace; font-size: 13.5px; font-weight: 700; fill: #090D16; }
+      .icon-w { fill: none; stroke: #FFFFFF; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
+      .icon-v { fill: none; stroke: #7C3AED; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+      .line-main { fill: none; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+
+    <marker id="arr-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#4338CA"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#0D9488"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#1D4ED8"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#D97706"/>
+    </marker>
+    <marker id="arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#7C3AED"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1120" height="420"/>
+
+  <!-- Minimal Title -->
+  <text class="title" x="26" y="38">LifeMate Pipeline</text>
+  <line x1="26" y1="50" x2="1094" y2="50" stroke="#111827" stroke-width="1.8"/>
+
+  <!-- 1. INPUT (Indigo #4338CA) -->
+  <g transform="translate(26, 72)">
+    <rect x="0" y="0" width="166" height="162" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="2.5"/>
+    <path d="M 8 0 H 158 A 8 8 0 0 1 166 8 V 38 H 0 V 8 A 8 8 0 0 1 8 0 Z" fill="#4338CA"/>
+    <g transform="translate(13, 10)">
+      <line class="icon-w" x1="2" y1="8" x2="2" y2="10"/>
+      <line class="icon-w" x1="6" y1="4" x2="6" y2="14"/>
+      <line class="icon-w" x1="10" y1="1" x2="10" y2="17"/>
+      <line class="icon-w" x1="14" y1="5" x2="14" y2="13"/>
+      <line class="icon-w" x1="18" y1="8" x2="18" y2="10"/>
+    </g>
+    <text class="hdr-txt" x="42" y="25">INPUT</text>
+
+    <text class="node-main" x="14" y="68">Audio (16kHz)</text>
+    <text class="node-sub" x="14" y="92">Turn History</text>
+    <line x1="14" y1="108" x2="152" y2="108" stroke="#E5E7EB" stroke-width="1.5"/>
+    <text class="node-main" x="14" y="132">User Context</text>
+    <text class="node-sub" x="14" y="152">Tool Schemas</text>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <line class="line-main" stroke="#4338CA" x1="192" y1="140" x2="226" y2="140" marker-end="url(#arr-indigo)"/>
+
+  <!-- 2. ASR (Teal #0D9488) -->
+  <g transform="translate(230, 72)">
+    <rect x="0" y="0" width="184" height="162" rx="8" fill="#FFFFFF" stroke="#0D9488" stroke-width="2.5"/>
+    <path d="M 8 0 H 176 A 8 8 0 0 1 184 8 V 38 H 0 V 8 A 8 8 0 0 1 8 0 Z" fill="#0D9488"/>
+    <g transform="translate(14, 9)">
+      <rect class="icon-w" x="5" y="1" width="6" height="10" rx="3"/>
+      <path class="icon-w" d="M 2 9 A 6 6 0 0 0 14 9"/>
+      <line class="icon-w" x1="8" y1="15" x2="8" y2="19"/>
+      <line class="icon-w" x1="5" y1="19" x2="11" y2="19"/>
+    </g>
+    <text class="hdr-txt" x="42" y="25">ASR PLUG-IN</text>
+
+    <text class="node-main" x="14" y="68">ZipFormer-150M</text>
+    <text class="node-sub" x="14" y="92">RNNT + BPE</text>
+    <line x1="14" y1="108" x2="170" y2="108" stroke="#E5E7EB" stroke-width="1.5"/>
+    <text class="node-main" x="14" y="132">FileASR Cache</text>
+    <text class="mono" fill="#0D9488" x="14" y="152">src/asr/</text>
+  </g>
+
+  <!-- Arrow 2 -> 3 -->
+  <line class="line-main" stroke="#0D9488" x1="414" y1="140" x2="450" y2="140" marker-end="url(#arr-teal)"/>
+
+  <!-- 3. REACT AGENT (Royal Blue #1D4ED8) -->
+  <g transform="translate(454, 72)">
+    <rect x="0" y="0" width="222" height="178" rx="8" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="3"/>
+    <path d="M 8 0 H 214 A 8 8 0 0 1 222 8 V 38 H 0 V 8 A 8 8 0 0 1 8 0 Z" fill="#1D4ED8"/>
+    <g transform="translate(13, 10)">
+      <rect class="icon-w" x="4" y="4" width="10" height="10" rx="1.5"/>
+      <line class="icon-w" x1="7" y1="1" x2="7" y2="4"/>
+      <line class="icon-w" x1="11" y1="1" x2="11" y2="4"/>
+      <line class="icon-w" x1="7" y1="14" x2="7" y2="17"/>
+      <line class="icon-w" x1="11" y1="14" x2="11" y2="17"/>
+      <line class="icon-w" x1="1" y1="7" x2="4" y2="7"/>
+      <line class="icon-w" x1="1" y1="11" x2="4" y2="11"/>
+      <line class="icon-w" x1="14" y1="7" x2="17" y2="7"/>
+      <line class="icon-w" x1="14" y1="11" x2="17" y2="11"/>
+    </g>
+    <text class="hdr-txt" x="42" y="25">REACT AGENT</text>
+
+    <text class="node-main" x="14" y="68">Qwen3.5-4B SFT</text>
+    <text class="node-sub" x="14" y="92">Native XML Tools</text>
+    <line x1="14" y1="108" x2="208" y2="108" stroke="#E5E7EB" stroke-width="1.5"/>
+    <text class="node-main" x="14" y="132">vLLM 0.32 · MTP2</text>
+    <text class="node-sub" x="14" y="152">Prefix + Repeat Cache</text>
+    <text class="mono" fill="#1D4ED8" x="14" y="170">≤8 turns · temp=0</text>
+  </g>
+
+  <!-- Arrow 3 -> 4 -->
+  <line class="line-main" stroke="#1D4ED8" x1="676" y1="140" x2="712" y2="140" marker-end="url(#arr-blue)"/>
+
+  <!-- 4. GUARDS (Amber #D97706) -->
+  <g transform="translate(716, 72)">
+    <rect x="0" y="0" width="204" height="178" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="2.5"/>
+    <path d="M 8 0 H 196 A 8 8 0 0 1 204 8 V 38 H 0 V 8 A 8 8 0 0 1 8 0 Z" fill="#D97706"/>
+    <g transform="translate(13, 9)">
+      <path class="icon-w" d="M 9 1 L 16 4 V 9 C 16 13.5 12.8 16.5 9 18 C 5.2 16.5 2 13.5 2 9 V 4 Z"/>
+      <polyline class="icon-w" points="5.5,9.5 8,12 12.8,6.8"/>
+    </g>
+    <text class="hdr-txt" x="42" y="25">GUARDS</text>
+
+    <text class="node-main" x="14" y="68">Name &amp; Arg Repair</text>
+    <text class="node-sub" x="14" y="92">Address Grounding</text>
+    <text class="node-sub" x="14" y="114">IdGuard + DROP_ARGS</text>
+    <text class="node-sub" x="14" y="136">Schema Pre-Check</text>
+    <text class="mono" fill="#D97706" x="14" y="166">src/validator/</text>
+  </g>
+
+  <!-- 5. OUTPUT (Emerald #059669) -->
+  <g transform="translate(954, 72)">
+    <rect x="0" y="0" width="140" height="178" rx="8" fill="#FFFFFF" stroke="#059669" stroke-width="2.5"/>
+    <path d="M 8 0 H 132 A 8 8 0 0 1 140 8 V 38 H 0 V 8 A 8 8 0 0 1 8 0 Z" fill="#059669"/>
+    <g transform="translate(12, 9)">
+      <path class="icon-w" d="M 3 1 H 11 L 15 5 V 17 H 3 Z"/>
+      <polyline class="icon-w" points="6,11 8.2,13.2 12.2,8.5"/>
+    </g>
+    <text class="hdr-txt" x="36" y="25">OUTPUT</text>
+
+    <text class="node-main" x="14" y="70">JSONL</text>
+    <text class="mono" fill="#059669" x="14" y="98">id</text>
+    <text class="mono" fill="#059669" x="14" y="120">tool_calls</text>
+    <text class="mono" fill="#059669" x="14" y="142">state_hash</text>
+    <text class="node-sub" x="14" y="166">+ Trace</text>
+  </g>
+
+  <!-- TOOLENV SANDBOX (Violet #7C3AED) -->
+  <g transform="translate(454, 294)">
+    <rect x="0" y="0" width="466" height="58" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="2.5" stroke-dasharray="7 4"/>
+    <g transform="translate(16, 19)">
+      <rect class="icon-v" x="1" y="1" width="22" height="19" rx="3"/>
+      <polyline class="icon-v" points="6,7 10,10.5 6,14"/>
+      <line class="icon-v" x1="13" y1="14" x2="18" y2="14"/>
+    </g>
+    <text class="node-main" x="52" y="27">ToolEnv Sandbox</text>
+    <text class="node-sub" x="52" y="47">Stateful Execution · Observations · SHA-256</text>
+  </g>
+
+  <!-- Context Arrow: Input -> Agent -->
+  <path class="line-main" stroke="#4338CA" d="M 109 234 V 278 H 504 V 255" marker-end="url(#arr-indigo)"/>
+  <rect x="200" y="266" width="166" height="22" fill="#FFFFFF"/>
+  <text class="edge" fill="#4338CA" x="283" y="282" text-anchor="middle">Context &amp; Schemas</text>
+
+  <!-- Execute Arrow: Guards -> ToolEnv -->
+  <line class="line-main" stroke="#D97706" x1="818" y1="250" x2="818" y2="289" marker-end="url(#arr-amber)"/>
+  <text class="edge" fill="#D97706" x="830" y="276">env.call()</text>
+
+  <!-- Feedback Arrow: ToolEnv -> Agent -->
+  <line class="line-main" stroke="#7C3AED" x1="600" y1="294" x2="600" y2="255" marker-end="url(#arr-violet)"/>
+  <text class="edge" fill="#7C3AED" x="612" y="276">Observation</text>
+
+  <!-- Final Arrow: ToolEnv -> Output -->
+  <path class="line-main" stroke="#059669" d="M 920 323 H 1024 V 255" marker-end="url(#arr-green)"/>
+  <text class="edge" fill="#059669" x="1024" y="344" text-anchor="middle">Final Hash</text>
+
+  <!-- Bottom Compact Constraints Strip -->
+  <line x1="26" y1="368" x2="1094" y2="368" stroke="#E5E7EB" stroke-width="1.5"/>
+  <g transform="translate(26, 378)">
+    <rect class="pill" stroke="#4338CA" x="0" y="0" width="184" height="30" rx="5"/>
+    <text class="pill-txt" x="92" y="20" text-anchor="middle">&lt;6B Total Params</text>
+
+    <rect class="pill" stroke="#1D4ED8" x="200" y="0" width="194" height="30" rx="5"/>
+    <text class="pill-txt" x="297" y="20" text-anchor="middle">&lt;5B LLM (4.54B)</text>
+
+    <rect class="pill" stroke="#0D9488" x="410" y="0" width="198" height="30" rx="5"/>
+    <text class="pill-txt" x="509" y="20" text-anchor="middle">≤16,384 Context</text>
+
+    <rect class="pill" stroke="#D97706" x="624" y="0" width="198" height="30" rx="5"/>
+    <text class="pill-txt" x="723" y="20" text-anchor="middle">≤30 s / Sample</text>
+
+    <rect class="pill" stroke="#059669" x="838" y="0" width="230" height="30" rx="5"/>
+    <text class="pill-txt" x="953" y="20" text-anchor="middle">Offline · Single A30</text>
+  </g>
+</svg>

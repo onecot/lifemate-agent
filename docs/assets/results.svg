@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 385" width="1120" height="385">
+  <defs>
+    <style>
+      .bg { fill: #FFFFFF; }
+      .title { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 22px; font-weight: 800; fill: #090D16; }
+      .panel { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 17px; font-weight: 800; fill: #090D16; }
+      .axis { stroke: #111827; stroke-width: 1.8; }
+      .grid { stroke: #E5E7EB; stroke-width: 1.2; }
+      .tick { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #374151; }
+      .lbl { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 14.5px; font-weight: 700; fill: #111827; }
+      .sub { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 12.5px; font-weight: 600; fill: #4B5563; }
+      .val { font-family: Menlo, Monaco, Consolas, monospace; font-size: 15px; font-weight: 800; }
+      .badge-txt { font-family: Menlo, Monaco, Consolas, monospace; font-size: 13px; font-weight: 700; fill: #FFFFFF; }
+      .leg { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 13.5px; font-weight: 700; fill: #111827; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1120" height="385"/>
+
+  <!-- Title -->
+  <text class="title" x="26" y="36">Public LB &amp; Dev Ablation</text>
+  <line x1="26" y1="48" x2="1094" y2="48" stroke="#111827" stroke-width="1.8"/>
+
+  <!-- ================= LEFT PANEL: PUBLIC LB ================= -->
+  <g transform="translate(26, 68)">
+    <text class="panel" x="0" y="16">A. Public LB (n=634)</text>
+
+    <!-- Grid: x=145..500 (width=355, 0..70 => 5.07 px/pt) -->
+    <line class="axis" x1="145" y1="36" x2="145" y2="278"/>
+    <line class="grid" x1="246" y1="36" x2="246" y2="278"/>
+    <line class="grid" x1="348" y1="36" x2="348" y2="278"/>
+    <line class="grid" x1="449" y1="36" x2="449" y2="278"/>
+    <line class="axis" x1="145" y1="278" x2="508" y2="278"/>
+
+    <text class="tick" x="145" y="298" text-anchor="middle">0</text>
+    <text class="tick" x="246" y="298" text-anchor="middle">20</text>
+    <text class="tick" x="348" y="298" text-anchor="middle">40</text>
+    <text class="tick" x="449" y="298" text-anchor="middle">60</text>
+
+    <!-- v1: 21.66 (Slate #64748B) -->
+    <text class="lbl" x="135" y="62" text-anchor="end">v1 Base</text>
+    <rect x="145" y="43" width="110" height="27" rx="4" fill="#64748B"/>
+    <text class="val" fill="#334155" x="264" y="62">21.66</text>
+
+    <!-- v2: 21.77 (Slate #64748B) -->
+    <text class="lbl" x="135" y="102" text-anchor="end">v2 FileASR</text>
+    <rect x="145" y="83" width="110.5" height="27" rx="4" fill="#64748B"/>
+    <text class="val" fill="#334155" x="265" y="102">21.77</text>
+
+    <!-- v3: 57.62 (Teal #0D9488) -->
+    <text class="lbl" x="135" y="142" text-anchor="end">v3 SFT</text>
+    <rect x="145" y="123" width="292" height="27" rx="4" fill="#0D9488"/>
+    <text class="val" fill="#0D9488" x="446" y="142">57.62</text>
+
+    <!-- v4: 58.91 (Royal Blue #1D4ED8) -->
+    <text class="lbl" x="135" y="182" text-anchor="end">v4 vLLM</text>
+    <rect x="145" y="163" width="299" height="27" rx="4" fill="#1D4ED8"/>
+    <text class="val" fill="#1D4ED8" x="453" y="182">58.91</text>
+
+    <!-- Best Individual: 61.15 (Indigo #4338CA) -->
+    <text class="lbl" x="135" y="222" text-anchor="end">Mine Best</text>
+    <rect x="145" y="203" width="310" height="27" rx="4" fill="#4338CA"/>
+    <text class="val" fill="#4338CA" x="464" y="222">61.15</text>
+
+    <!-- Team VN1DC: 63.68 (Orange #EA580C) -->
+    <text class="lbl" x="135" y="262" text-anchor="end">Team VN1DC</text>
+    <rect x="145" y="243" width="323" height="27" rx="4" fill="#EA580C"/>
+    <text class="val" fill="#EA580C" x="477" y="262">63.68</text>
+  </g>
+
+  <!-- Vertical Divider -->
+  <line x1="572" y1="68" x2="572" y2="365" stroke="#D1D5DB" stroke-width="1.6"/>
+
+  <!-- ================= RIGHT PANEL: DEV ABLATION ================= -->
+  <g transform="translate(598, 68)">
+    <text class="panel" x="0" y="16">B. Dev Ablation (n=219)</text>
+
+    <!-- Compact Legend -->
+    <rect x="218" y="3" width="13" height="13" rx="3" fill="#D97706"/>
+    <text class="leg" x="236" y="14">TF</text>
+    <rect x="272" y="3" width="13" height="13" rx="3" fill="#1D4ED8"/>
+    <text class="leg" x="290" y="14">vLLM</text>
+    <rect x="348" y="3" width="13" height="13" rx="3" fill="#059669"/>
+    <text class="leg" x="366" y="14">vLLM Best</text>
+
+    <!-- Chart Frame: y=196 baseline, top=56 => 140px = 75 pts (1.867 px/pt) -->
+    <line class="grid" x1="40" y1="56" x2="492" y2="56"/>
+    <line class="grid" x1="40" y1="103" x2="492" y2="103"/>
+    <line class="grid" x1="40" y1="149" x2="492" y2="149"/>
+    <line class="axis" x1="40" y1="196" x2="492" y2="196"/>
+    <line class="axis" x1="40" y1="56" x2="40" y2="196"/>
+
+    <text class="tick" x="32" y="61" text-anchor="end">75</text>
+    <text class="tick" x="32" y="108" text-anchor="end">50</text>
+    <text class="tick" x="32" y="154" text-anchor="end">25</text>
+    <text class="tick" x="32" y="201" text-anchor="end">0</text>
+
+    <!-- Arm A: 54.07 -> h=100.9, y=95.1 (Amber #D97706) -->
+    <rect x="70" y="95" width="72" height="101" rx="4" fill="#D97706"/>
+    <text class="val" fill="#B45309" x="106" y="86" text-anchor="middle">54.07</text>
+    <text class="lbl" x="106" y="218" text-anchor="middle">A</text>
+    <text class="sub" x="106" y="235" text-anchor="middle">Uncond</text>
+    <rect x="73" y="244" width="66" height="22" rx="4" fill="#D97706"/>
+    <text class="badge-txt" x="106" y="259" text-anchor="middle">19.5s</text>
+
+    <!-- Arm B: 54.13 -> h=101.1, y=94.9 (Amber #D97706) -->
+    <rect x="176" y="95" width="72" height="101" rx="4" fill="#D97706"/>
+    <text class="val" fill="#B45309" x="212" y="86" text-anchor="middle">54.13</text>
+    <text class="lbl" x="212" y="218" text-anchor="middle">B</text>
+    <text class="sub" x="212" y="235" text-anchor="middle">Cond</text>
+    <rect x="179" y="244" width="66" height="22" rx="4" fill="#D97706"/>
+    <text class="badge-txt" x="212" y="259" text-anchor="middle">19.6s</text>
+
+    <!-- Arm D: 65.11 -> h=121.6, y=74.4 (Royal Blue #1D4ED8) -->
+    <rect x="282" y="74" width="72" height="122" rx="4" fill="#1D4ED8"/>
+    <text class="val" fill="#1D4ED8" x="318" y="65" text-anchor="middle">65.11</text>
+    <text class="lbl" x="318" y="218" text-anchor="middle">D</text>
+    <text class="sub" x="318" y="235" text-anchor="middle">Uncond</text>
+    <rect x="285" y="244" width="66" height="22" rx="4" fill="#1D4ED8"/>
+    <text class="badge-txt" x="318" y="259" text-anchor="middle">5.2s</text>
+
+    <!-- Arm C: 65.75 -> h=122.8, y=73.2 (Emerald #059669 Best) -->
+    <rect x="388" y="73" width="72" height="123" rx="4" fill="#059669"/>
+    <text class="val" fill="#059669" x="424" y="64" text-anchor="middle">65.75</text>
+    <text class="lbl" x="424" y="218" text-anchor="middle">C ★</text>
+    <text class="sub" x="424" y="235" text-anchor="middle">Cond</text>
+    <rect x="391" y="244" width="66" height="22" rx="4" fill="#059669"/>
+    <text class="badge-txt" x="424" y="259" text-anchor="middle">5.2s</text>
+
+    <!-- Compact 1-line summary pill -->
+    <rect x="40" y="276" width="452" height="28" rx="5" fill="#FFFFFF" stroke="#059669" stroke-width="2"/>
+    <text class="leg" fill="#059669" x="266" y="295" text-anchor="middle">p50 Latency Badges · +11.6 pts · 3.8× Faster · 0 Timeouts</text>
+  </g>
+</svg>
