@@ -1,14 +1,22 @@
-# LifeMate Agent
-
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
-[![PyTorch & vLLM](https://img.shields.io/badge/Stack-PyTorch%20%7C%20vLLM%200.32-EE4C2C?style=flat)](docs/architecture.md)
-[![Qwen3.5-4B SFT](https://img.shields.io/badge/LLM-Qwen3.5--4B%20LoRA%20SFT-1D4ED8?style=flat)](train/README.md)
-[![CI](https://github.com/onecot/lifemate-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/onecot/lifemate-agent/actions/workflows/ci.yml)
-[![ZaloAI 2026 LifeMate](https://img.shields.io/badge/ZaloAI%202026-LifeMate-059669?style=flat)](https://challenge.zalo.ai/portal/lifemate)
-
-Modular Vietnamese voice-to-action tool-use agent built with **Team VN1DC** for the [Zalo AI Challenge 2026](https://challenge.zalo.ai/) — [LifeMate Track](https://challenge.zalo.ai/portal/lifemate).
-
----
+<div align="center">
+  <h1>LifeMate Agent</h1>
+  <p>
+    Modular Vietnamese voice-to-action tool-use agent (&lt;5B Qwen3.5 LoRA SFT, vLLM MTP2, deterministic guards).<br />
+    Built with <strong>Team VN1DC</strong> for the <a href="https://challenge.zalo.ai/">Zalo AI Challenge 2026</a> (<a href="https://challenge.zalo.ai/portal/lifemate">LifeMate Track</a>).
+  </p>
+  <p>
+    <a href="docs/architecture.md">Architecture</a> ·
+    <a href="docs/usage.md">Usage</a> ·
+    <a href="docs/contributions.md">Contributions</a>
+  </p>
+  <p>
+    <a href="https://github.com/onecot/lifemate-agent/actions/workflows/ci.yml"><img src="https://github.com/onecot/lifemate-agent/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="#results"><img src="https://img.shields.io/badge/Public%20LB-61.15%20%2F%20100-1d4ed8?style=flat" alt="Public LB: 61.15 / 100" /></a>
+    <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab?style=flat" alt="Python 3.10+" />
+    <a href="#quickstart--testing"><img src="https://img.shields.io/badge/Unit%20Tests-44-047857?style=flat" alt="44 Unit Tests" /></a>
+    <a href="docs/architecture.md"><img src="https://img.shields.io/badge/LLM-Qwen3.5--4B%20%7C%20vLLM%20MTP2-111827?style=flat" alt="Qwen3.5-4B | vLLM MTP2" /></a>
+  </p>
+</div>
 
 ## Overview
 
