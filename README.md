@@ -12,7 +12,7 @@ Modular Vietnamese voice-to-action tool-use agent built by **Team VN1DC** for th
 
 ## Overview
 
-Given a Vietnamese spoken request, multi-turn conversation history, user profile context, and installed-app tool schemas, the agent transcribes speech and executes validated multi-step tool calls inside a stateful sandbox (`ToolEnv`) to produce the target final `state_hash`—asking via `sys.ask_missing_info` when required details are missing or abstaining on out-of-scope requests.
+Given a Vietnamese spoken request, multi-turn conversation history, user profile context, and installed-app tool schemas, the agent transcribes speech and executes validated multi-step tool calls inside a stateful sandbox (`ToolEnv`)—asking via `sys.ask_missing_info` when required details are missing or abstaining on out-of-scope requests. Submissions are scored strictly by **exact final app-state hash match × tool-call F1 × 100** (a wrong final `state_hash` scores `0`).
 
 - **Hard Competition Constraints:** Total system `< 6B` parameters (`LLM < 5B`), context `≤ 16,384` tokens, latency `≤ 30 s / sample`, offline deterministic greedy decoding (`temperature = 0`) on a single NVIDIA A30 (64 GB RAM).
 - **Modular Architecture:** Plug-in ASR (`ZipFormer-150M` TorchScript RNNT / `FileASR` + history backfill), `Qwen3.5-4B` LoRA SFT with native XML tool calling, `vLLM 0.32` (`MTP2` speculative decoding + prefix caching), and pre-execution validation/grounding guards (`IdGuard`, mention-aware `DROP_ARGS`, address grounding).
@@ -29,11 +29,11 @@ Every component swaps cleanly via YAML configs without modifying [infer.py](infe
 
 ## Headline Result
 
-| Scope | Public LB (/100) | Latency (p50 / p95 / max) | Notes |
+| Scope | Score (/100) | Latency (p50 / p95 / max) | Notes |
 |---|---:|---|---|
-| **Individual Best (Author)** | **61.15** | — | Personal best Public LB (634 samples); **Team VN1DC best: `63.68`** |
-| **Tracked v4 (`vLLM + MTP2`)** | **58.91** | **`4.32 s` / `8.45 s` / `12.56 s`** | `+37.25` over `21.66` v1 baseline; `0` failures, `0` samples `≥ 25 s` |
-| **Held-Out Dev Ablation (n=219)** | **65.75** | **`5.19 s` / `8.83 s`** | `75.80%` state hash match, `79.46%` tool F1, `3.75×` faster than Transformers |
+| **Public LB — Individual Best** | **61.15** | — | Personal best Public LB (634 samples); **Team VN1DC best: `63.68`** |
+| **Public LB — Tracked v4 (`vLLM + MTP2`)** | **58.91** | **`4.32 s` / `8.45 s` / `12.56 s`** | `+37.25` over `21.66` v1 baseline; `0` failures, `0` samples `≥ 25 s` |
+| **Held-Out Dev — Best Ablation (n=219)** | **65.75** | **`5.19 s` / `8.83 s`** | `75.80%` state hash match, `79.46%` tool F1, `3.75×` faster than Transformers |
 
 ![Public LB & Dev Ablation](docs/assets/results.png)
 
@@ -47,10 +47,10 @@ Illustrative end-to-end trace showing how ASR transcripts, native XML tool calls
 
 | Stage | Synthetic Example |
 |---|---|
-| **Spoken Input (VI)** | *"Đặt báo thức 6 rưỡi sáng mai và xem thời tiết Hà Nội ngày mai."* |
+| **Spoken Input (VI)** | *"Đặt báo thức 6 rưỡi sáng mai và xem thời tiết Hà Nội ngày mai."*<br>*(EN: "Set an alarm for 6:30 tomorrow morning and check Hanoi's weather tomorrow.")* |
 | **User Context** | `date: 2026-11-02`, `city: Hà Nội`, installed apps: `alarm`, `weather` |
 | **Guarded Tool Calls** | `1. alarm.create(time="06:30", date="2026-11-03")`<br>`2. weather.get_forecast(date="2026-11-03", location="Hà Nội")` *(retained by mention-aware `DROP_ARGS`)* |
-| **Missing-Info Guard** | *"Nhắn cho Minh nhé"* → `IdGuard` blocks ungrounded `contact_id` → emits `sys.ask_missing_info(...)` |
+| **Missing-Info Guard** | *"Nhắn cho Minh nhé"* *(EN: "Text Minh")* → `IdGuard` blocks ungrounded `contact_id` → emits `sys.ask_missing_info(...)` |
 | **Submission (`JSONL`)** | `{"id": "demo_001", "tool_calls": [...], "state_hash": "<sha256>"}` |
 
 ---
@@ -63,7 +63,7 @@ Run the stdlib unit test suite (covers parser, ReAct loop, `IdGuard`, mention-aw
 python -m unittest discover -s tests -v
 ```
 
-Run an offline dry-run with dummy ASR/LLM plug-ins:
+Run an offline dry-run with dummy ASR/LLM plug-ins *(requires a local competition `Dataset/` layout)*:
 
 ```bash
 python infer.py --config configs/default.yaml --limit 3
