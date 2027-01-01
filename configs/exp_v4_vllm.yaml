@@ -18,8 +18,8 @@
 
 asr:
   name: file
-  transcribe_path: transcribe_public.jsonl
-  model_path: ../team_asr/exp/asr/out/ft_zipformer_enhanced_lr0.0001_all/jit_script.pt
+  transcribe_path: outputs/asr/transcribe_public.jsonl
+  model_path: checkpoints/asr/zipformer-ft/jit_script.pt
   repo_id: ""
   revision: ""
   local_files_only: true

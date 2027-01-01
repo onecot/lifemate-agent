@@ -21,13 +21,10 @@ ENV/
 .env.*
 !.env.example
 
-# Datasets (Dataset là symlink tới dữ liệu dùng chung, không commit)
+# Competition datasets & transcripts (never commit)
 /Dataset
 /data/
 *.jsonl
-# Transcript cache bắt buộc cho configs `asr.name: file` (xem README).
-!transcribe.jsonl
-!transcribe_public.jsonl
 *.parquet
 *.csv
 *.zip
@@ -35,7 +32,7 @@ ENV/
 *.tar.gz
 *.7z
 
-# Model / cache
+# Model weights & caches
 .hf_cache/
 hf_cache/
 models/
@@ -48,12 +45,12 @@ outputs/
 *.safetensors
 *.bin
 
-# Logs & kết quả tạm
+# Logs & temporary files
 logs/
 *.log
 *.tmp
 
-# Generated UI report (may contain dataset context; regenerate with scripts/make_ui.py)
+# Generated trace UI (may contain dataset context; regenerate via scripts/make_ui.py)
 reports/ui/
 
 # Notebook checkpoints

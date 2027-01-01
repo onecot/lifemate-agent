@@ -2,9 +2,9 @@
 # v3: Qwen3.5-4B SFT + FileASR + native tool calling + hard guards
 #
 # ASR:
-#   - `file` reads tanlm/transcribe_public.jsonl (634 samples / 1,933 clips,
-#     including every history user turn).  History clips are looked up by the
-#     pipeline before the agent runs, so their latency is ~0.000 s.
+#   - `file` reads outputs/asr/transcribe_public.jsonl (precomputed transcripts,
+#     including history user turns). History clips are looked up before the
+#     agent runs, keeping ASR lookup latency near 0.000 s.
 #   - A missing id/clip falls back to the fine-tuned ZipFormer checkpoint.
 #
 # LLM:
@@ -21,9 +21,9 @@
 
 asr:
   name: file
-  transcribe_path: transcribe_public.jsonl
+  transcribe_path: outputs/asr/transcribe_public.jsonl
   # Used only by the lazy fallback when the JSONL has no matching clip/id.
-  model_path: ../team_asr/exp/asr/out/ft_zipformer_enhanced_lr0.0001_all/jit_script.pt
+  model_path: checkpoints/asr/zipformer-ft/jit_script.pt
   repo_id: ""
   revision: ""
   local_files_only: true
