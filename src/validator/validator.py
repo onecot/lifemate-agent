@@ -79,7 +79,7 @@ class ExecutionResult:
 def drop_empty_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
     """Remove ``None`` / empty values that add noise to a call.
 
-    This mirrors the drop-arguments idea from the ``hienpd`` agent: optional
+    This mirrors the team reference agent's drop-arguments policy: optional
     parameters the model left blank are simply omitted.  ``False`` and ``0`` are
     meaningful values and are preserved.
     """

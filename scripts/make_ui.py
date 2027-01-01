@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a self-contained HTML inspector for LifeMate trace / evaluation runs.
 
-The page follows the lightweight pattern used in ``hienpd``: Python joins the
+The page follows a lightweight static-HTML pattern: Python joins the
 artefacts and computes statistics, while a small vanilla-JS view renders cards,
 filters and pagination.  Unlike the reference pages, the JSON payload is
 embedded directly in the generated HTML, so the result opens with ``file://``
@@ -468,7 +468,7 @@ def _turn_rows(
                 }
             )
 
-    # hienpd-style raw turns: [{in_tokens, out, stop}] -- useful when the
+    # Reference-style raw turns: [{in_tokens, out, stop}] -- useful when the
     # inspector is pointed at a trace produced by another pipeline.
     if not details:
         raw_turns = row.get("turns")
@@ -609,7 +609,7 @@ def build_rows(
             if split_gold:
                 has_label = True
                 gold_calls = _normalise_calls(split_gold)
-        # hienpd-style traces can carry the gold calls directly.
+        # Reference-style traces can carry the gold calls directly.
         if not has_label:
             trace_gold = source.get("gold") or source.get("gold_calls")
             if trace_gold:
