@@ -15,7 +15,14 @@ import warnings
 from pathlib import Path
 
 TANLM = Path(__file__).resolve().parents[1]
-DATASET = TANLM.parent / "Dataset"
+DATASET = next(
+    (p for p in (TANLM / "Dataset", TANLM.parent / "Dataset") if p.exists()),
+    TANLM / "Dataset",
+)
+HAVE_TRAIN_DATASET = (
+    (DATASET / "train/train_tools_catalog.json").is_file()
+    and (DATASET / "train/train.jsonl").is_file()
+)
 if str(TANLM) not in sys.path:
     sys.path.insert(0, str(TANLM))
 
@@ -519,6 +526,7 @@ class TestGuards(unittest.TestCase):
         self.assertEqual(env.calls, [{"name": "sms.send", "arguments": {"contact_id": "c_08", "content": "hi"}}])
 
     @unittest.skipUnless(HAVE_NUM2WORDS, "requires the training environment")
+    @unittest.skipUnless(HAVE_TRAIN_DATASET, "requires local competition Dataset/")
     def test_train_gold_ids_pass_guard(self) -> None:
         with (DATASET / "train/train.jsonl").open(encoding="utf-8") as handle:
             items = [json.loads(line) for line in handle]
@@ -543,6 +551,7 @@ class TestGuards(unittest.TestCase):
         self.assertEqual([entry[0] for entry in missing], ["train_1696"])
         self.assertEqual(wrong_kind, [])
 
+    @unittest.skipUnless(HAVE_TRAIN_DATASET, "requires local competition Dataset/")
     def test_drop_args_never_targets_a_required_parameter(self) -> None:
         train_catalog = json.loads((DATASET / "train/train_tools_catalog.json").read_text(encoding="utf-8"))
         for app in train_catalog["apps"]:
@@ -1135,6 +1144,7 @@ class TestConfigPrecedence(unittest.TestCase):
 
 class TestNativePromptParity(unittest.TestCase):
     @unittest.skipUnless(HAVE_NUM2WORDS, "requires the training environment")
+    @unittest.skipUnless(HAVE_TRAIN_DATASET, "requires local competition Dataset/")
     def test_prompt_messages_and_tools_match_training_formatter(self) -> None:
         from train.qwen35_format import (  # noqa: E402
             first_messages as train_first_messages,
