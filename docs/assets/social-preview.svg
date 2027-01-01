@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <defs>
+    <style>
+      .bg { fill: #FFFFFF; }
+      .kicker { font-family: Menlo, Monaco, Consolas, monospace; font-size: 16px; font-weight: 700; fill: #059669; letter-spacing: 1.2px; }
+      .title { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 68px; font-weight: 800; fill: #090D16; letter-spacing: -1.2px; }
+      .tagline { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 27px; font-weight: 600; fill: #374151; }
+      .step-lbl { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 18px; font-weight: 800; fill: #FFFFFF; }
+      .kpi-num { font-family: Menlo, Monaco, Consolas, monospace; font-size: 46px; font-weight: 800; }
+      .kpi-lbl { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 17px; font-weight: 700; fill: #111827; }
+      .kpi-sub { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 600; fill: #4B5563; }
+      .footer { font-family: Menlo, Monaco, Consolas, monospace; font-size: 19px; font-weight: 700; fill: #1F2937; }
+      .icon-w { fill: none; stroke: #FFFFFF; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+      .arr { fill: none; stroke: #111827; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+
+    <marker id="arrow-k" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#111827"/>
+    </marker>
+  </defs>
+
+  <!-- Pure White Canvas -->
+  <rect class="bg" x="0" y="0" width="1280" height="640"/>
+
+  <!-- Subtle Crisp Top 5-Color Spectrum Bar -->
+  <rect x="0" y="0" width="256" height="12" fill="#4338CA"/>
+  <rect x="256" y="0" width="256" height="12" fill="#0D9488"/>
+  <rect x="512" y="0" width="256" height="12" fill="#1D4ED8"/>
+  <rect x="768" y="0" width="256" height="12" fill="#D97706"/>
+  <rect x="1024" y="0" width="256" height="12" fill="#059669"/>
+
+  <!-- Subtle Geometric Grid Accent (Right Margin, Very Faint) -->
+  <g stroke="#F3F4F6" stroke-width="1.5">
+    <line x1="870" y1="60" x2="870" y2="580"/>
+    <line x1="72" y1="536" x2="1208" y2="536"/>
+  </g>
+
+  <!-- ================= LEFT HERO CONTENT (Safe Margin x=72) ================= -->
+  <!-- Kicker Pill -->
+  <rect x="72" y="76" width="386" height="36" rx="18" fill="#FFFFFF" stroke="#059669" stroke-width="2.2"/>
+  <circle cx="96" cy="94" r="5.5" fill="#059669"/>
+  <text class="kicker" x="114" y="100">ZALO AI 2026 · LIFEMATE TRACK</text>
+
+  <!-- Big Title -->
+  <text class="title" x="70" y="206">LifeMate Agent</text>
+
+  <!-- Crisp 1-Line Tagline -->
+  <text class="tagline" x="72" y="256">Vietnamese Voice-to-Action LLM Agent</text>
+
+  <!-- Compact 4-Stage Visual Flow Strip -->
+  <g transform="translate(72, 316)">
+    <!-- 1. ASR (Teal) -->
+    <rect x="0" y="0" width="152" height="72" rx="10" fill="#0D9488"/>
+    <g transform="translate(28, 25)">
+      <rect class="icon-w" x="5" y="1" width="7" height="11" rx="3.5"/>
+      <path class="icon-w" d="M 1.5 10 A 7 7 0 0 0 15.5 10"/>
+      <line class="icon-w" x1="8.5" y1="17" x2="8.5" y2="21"/>
+    </g>
+    <text class="step-lbl" x="62" y="42">ASR</text>
+
+    <line class="arr" x1="158" y1="36" x2="188" y2="36" marker-end="url(#arrow-k)"/>
+
+    <!-- 2. Qwen3.5 (Royal Blue) -->
+    <rect x="194" y="0" width="194" height="72" rx="10" fill="#1D4ED8"/>
+    <g transform="translate(212, 26)">
+      <rect class="icon-w" x="4" y="4" width="12" height="12" rx="2"/>
+      <line class="icon-w" x1="8" y1="0" x2="8" y2="4"/>
+      <line class="icon-w" x1="12" y1="0" x2="12" y2="4"/>
+      <line class="icon-w" x1="8" y1="16" x2="8" y2="20"/>
+      <line class="icon-w" x1="12" y1="16" x2="12" y2="20"/>
+      <line class="icon-w" x1="0" y1="8" x2="4" y2="8"/>
+      <line class="icon-w" x1="0" y1="12" x2="4" y2="12"/>
+      <line class="icon-w" x1="16" y1="8" x2="20" y2="8"/>
+      <line class="icon-w" x1="16" y1="12" x2="20" y2="12"/>
+    </g>
+    <text class="step-lbl" x="246" y="42">Qwen3.5-4B</text>
+
+    <line class="arr" x1="394" y1="36" x2="424" y2="36" marker-end="url(#arrow-k)"/>
+
+    <!-- 3. Guards (Amber) -->
+    <rect x="430" y="0" width="156" height="72" rx="10" fill="#D97706"/>
+    <g transform="translate(448, 25)">
+      <path class="icon-w" d="M 10 1 L 18 4.5 V 10 C 18 15 14.3 18.5 10 20 C 5.7 18.5 2 15 2 10 V 4.5 Z"/>
+      <polyline class="icon-w" points="6,10.5 8.8,13.5 14.2,7.5"/>
+    </g>
+    <text class="step-lbl" x="480" y="42">Guards</text>
+
+    <line class="arr" x1="592" y1="36" x2="622" y2="36" marker-end="url(#arrow-k)"/>
+
+    <!-- 4. ToolEnv (Violet) -->
+    <rect x="628" y="0" width="154" height="72" rx="10" fill="#7C3AED"/>
+    <g transform="translate(646, 26)">
+      <rect class="icon-w" x="1" y="1" width="20" height="17" rx="3"/>
+      <polyline class="icon-w" points="5.5,6.5 9.5,9.5 5.5,12.5"/>
+      <line class="icon-w" x1="12" y1="12.5" x2="16.5" y2="12.5"/>
+    </g>
+    <text class="step-lbl" x="680" y="42">ToolEnv</text>
+  </g>
+
+  <!-- Tech Stack Tags (Minimal) -->
+  <g transform="translate(72, 426)">
+    <rect x="0" y="0" width="160" height="36" rx="6" fill="#FFFFFF" stroke="#4338CA" stroke-width="2"/>
+    <text font-family="Menlo, Monaco, Consolas, monospace" font-size="14.5" font-weight="700" fill="#4338CA" x="80" y="23" text-anchor="middle">LoRA SFT · XML</text>
+
+    <rect x="176" y="0" width="164" height="36" rx="6" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="2"/>
+    <text font-family="Menlo, Monaco, Consolas, monospace" font-size="14.5" font-weight="700" fill="#1D4ED8" x="258" y="23" text-anchor="middle">vLLM 0.32 MTP2</text>
+
+    <rect x="356" y="0" width="186" height="36" rx="6" fill="#FFFFFF" stroke="#0D9488" stroke-width="2"/>
+    <text font-family="Menlo, Monaco, Consolas, monospace" font-size="14.5" font-weight="700" fill="#0D9488" x="449" y="23" text-anchor="middle">ZipFormer-150M</text>
+
+    <rect x="558" y="0" width="166" height="36" rx="6" fill="#FFFFFF" stroke="#059669" stroke-width="2"/>
+    <text font-family="Menlo, Monaco, Consolas, monospace" font-size="14.5" font-weight="700" fill="#059669" x="641" y="23" text-anchor="middle">Offline · &lt;6B</text>
+  </g>
+
+  <!-- ================= RIGHT KPI COLUMN (3 Crisp Cards) ================= -->
+  <g transform="translate(908, 76)">
+    <!-- KPI 1: Public LB -->
+    <rect x="0" y="0" width="300" height="128" rx="12" fill="#FFFFFF" stroke="#4338CA" stroke-width="3"/>
+    <rect x="0" y="0" width="12" height="128" rx="4" fill="#4338CA"/>
+    <text class="kpi-num" fill="#4338CA" x="34" y="62">61.15</text>
+    <text class="kpi-lbl" x="34" y="92">Public LB Peak</text>
+    <text class="kpi-sub" x="34" y="113">63.68 Team VN1DC Best</text>
+
+    <!-- KPI 2: Latency -->
+    <rect x="0" y="152" width="300" height="128" rx="12" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="3"/>
+    <rect x="0" y="152" width="12" height="128" rx="4" fill="#1D4ED8"/>
+    <text class="kpi-num" fill="#1D4ED8" x="34" y="214">4.32s</text>
+    <text class="kpi-lbl" x="34" y="244">Median Latency</text>
+    <text class="kpi-sub" x="34" y="265">3.75× Faster · 0 Timeouts</text>
+
+    <!-- KPI 3: Dev Ablation -->
+    <rect x="0" y="304" width="300" height="128" rx="12" fill="#FFFFFF" stroke="#059669" stroke-width="3"/>
+    <rect x="0" y="304" width="12" height="128" rx="4" fill="#059669"/>
+    <text class="kpi-num" fill="#059669" x="34" y="366">65.75</text>
+    <text class="kpi-lbl" x="34" y="396">Held-Out Dev</text>
+    <text class="kpi-sub" x="34" y="417">75.8% State Hash · 79.5% F1</text>
+  </g>
+
+  <!-- ================= BOTTOM FOOTER BAR ================= -->
+  <text class="footer" x="72" y="582">github.com/onecot/lifemate-agent</text>
+  <text class="footer" x="1208" y="582" text-anchor="end" fill="#4B5563">Team VN1DC</text>
+</svg>
